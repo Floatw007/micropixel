@@ -684,6 +684,16 @@ build_and_run blocks_model \
     "$workspace_root/guest/apps/blocks/blocks_model.cpp" \
     "$workspace_root/guest/apps/blocks/blocks_model_test.cpp"
 
+# Voice host subcomponents: profile/preferences store, session state, and audio pipeline.
+build_and_run voice_components \
+    -pthread \
+    -I "$workspace_root/tools/tests/voice_stubs" \
+    "$workspace_root/tools/tests/test_voice_components.cpp" \
+    "$workspace_root/tools/tests/fake_nvs.cpp" \
+    "$workspace_root/firmware/espressif/main/host/voice/voice_profile_store.cpp" \
+    "$workspace_root/firmware/espressif/main/host/voice/voice_session_state.cpp" \
+    "$workspace_root/firmware/espressif/main/host/voice/voice_audio_pipeline.cpp"
+
 # Exercise real LVGL flex layout and scrolling, including the compact 320x240 Hall.
 cmake -S "$workspace_root/tools/tests/lvgl_ui" -B "$test_output_dir/lvgl-ui" \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_BUILD_TYPE=Release

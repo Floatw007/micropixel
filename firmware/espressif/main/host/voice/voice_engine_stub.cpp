@@ -5,9 +5,7 @@
 namespace micropixel::host::voice {
 
 VoiceEngine::VoiceEngine(device::Audio& audio, device::AudioInput& input, network::Network& network)
-    : audio_(audio), input_(input), network_(network) {
-    mutex_ready_ = false;
-}
+    : audio_(audio), input_(input), network_(network) {}
 
 VoiceEngine::~VoiceEngine() = default;
 

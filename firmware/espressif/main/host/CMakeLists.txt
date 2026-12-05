@@ -10,7 +10,14 @@ list(APPEND micropixel_sources
 )
 
 if(CONFIG_IDF_TARGET_ESP32P4)
-    list(APPEND micropixel_sources "host/voice/voice_engine.cpp")
+    list(APPEND micropixel_sources
+        "host/voice/voice_audio_pipeline.cpp"
+        "host/voice/voice_engine.cpp"
+        "host/voice/voice_gateway_transport.cpp"
+        "host/voice/voice_profile_store.cpp"
+        "host/voice/voice_session_state.cpp"
+        "host/voice/voice_speech_frontend.cpp"
+    )
 else()
     list(APPEND micropixel_sources "host/voice/voice_engine_stub.cpp")
 endif()
