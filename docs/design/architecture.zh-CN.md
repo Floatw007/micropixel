@@ -7,12 +7,14 @@ MicroPixel 把应用逻辑放在 WebAssembly Guest 中，把硬件、系统 UI �
 
 ## 1. 产品边界
 
-- 支持 ESP32-P4 + Metalio-Claw4、ESP32-S31 + ESP-Mosaico，以及 ESP32-S3-BOX-3、
-  立创 SZPI ESP32-S3 和 M5Stack CoreS3。
+- 支持 ESP32-P4 + Metalio-Claw4 / ESP32-P4-Function-EV-Board、ESP32-S31 + ESP-Mosaico，以及
+  ESP32-S3-BOX-3、SenseCAP Watcher（ESP32-S3）、立创 SZPI ESP32-S3 和 M5Stack CoreS3。
 - Host 使用 ESP-IDF 6.1 与固定 commit 的 MicroPixel WAMR fork，执行 AOT format v6。
   Guest 使用受限 C++23，不依赖 ESP-IDF、LVGL 或板级 SDK。
 - 一个长驻 Runtime 同时最多持有一个 AppSession。Guest 按单线程事件模型运行。
-- Bundle v1 封装 AOT、资源和应用元数据；BundleFS v2 管理可写 App Store，P4 为 24 MiB，S31/S3 为 8 MiB。
+- Bundle v1 封装 AOT、资源和应用元数据；BundleFS v2 管理可写 App Store（Metalio-Claw4 与 SenseCAP Watcher
+  为 24 MiB，ESP32-P4-Function-EV-Board 为 1.5 MiB NOR + 可选 microSD 扩展，ESP32-S31 与其余 ESP32-S3
+  板型为 8 MiB）。
 - App Hall、Status Layer、系统手势、亮度和设备主音量由 Host 管理。
 
 多 Guest 并行、Guest 多线程、Guest Camera Service 和通用 Widget Server 不属于当前基线。
@@ -35,6 +37,7 @@ Runtime 表达应用运行所需的能力，Platform 把板上硬件实现为这
 | Platform | 板级初始化、驱动、总线、显示与音频执行 | 不拥有应用业务或系统页面 |
 | Runtime | Session、Service、资源与 Guest 隔离 | 只通过注入的设备契约访问硬件 |
 | Host Controller / System Shell | 应用切换、系统交互与电源编排 | 不把系统功能交给 Guest |
+| Voice Engine (`host/voice/`) | ESP-SR 唤醒/AFE/MultiNet 与 Voice Gateway 会话、音频管线 | 凭据保存在 Host NVS，不直接暴露原始密钥给 Guest |
 | ABI adapter | Guest 内存验证、协议转换与转发 | 业务规则归对应 Service |
 
 Board 只登记初始化成功的能力；Platform 为缺失能力提供 unavailable 实现。这样服务集合可以完整，

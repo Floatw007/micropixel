@@ -10,7 +10,13 @@
       "en": "Bear"
     }
   },
-  "sources": ["main.cpp"],
+  "sources": [
+    "main.cpp",
+    "bear_preferences.cpp",
+    "bear_pet_rig.cpp",
+    "bear_voice_bridge.cpp",
+    "bear_settings_ui.cpp"
+  ],
   "requirements": {
     "schema_version": 1,
     "display": {

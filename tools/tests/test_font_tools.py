@@ -180,14 +180,14 @@ class UiFontSubsetTest(unittest.TestCase):
 
         required = build_ui_font_subset.required_charset(self.catalogs, "zh-CN")
         basic = build_ui_font_subset.repertoire_charset("gb2312-level1")
-        self.assertEqual(len(required), 446)
+        self.assertEqual(len(required), 450)
         # The catalogs reach past GB2312 level 1 for a handful of characters.
         self.assertEqual(len(required - basic), 12)
 
     def test_bear_fixed_chinese_ui_is_included_as_an_extra_source(self):
-        source = Path("guest/apps/bear/main.cpp")
-        required = build_ui_font_subset.required_charset(self.catalogs, "zh-CN", [source])
-        bear = build_ui_font_subset.extra_source_charset([source])
+        sources = sorted(Path("guest/apps/bear").glob("*.cpp"))
+        required = build_ui_font_subset.required_charset(self.catalogs, "zh-CN", sources)
+        bear = build_ui_font_subset.extra_source_charset(sources)
         self.assertIn(ord("设"), bear)
         self.assertIn(ord("诊"), required)
         self.assertIn(ord("断"), required)

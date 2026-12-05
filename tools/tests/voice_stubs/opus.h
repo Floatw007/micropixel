@@ -6,7 +6,10 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+#define MICROPIXEL_TEST_OPUS_INLINE inline
 extern "C" {
+#else
+#define MICROPIXEL_TEST_OPUS_INLINE static inline
 #endif
 
 #define OPUS_OK 0
@@ -41,32 +44,33 @@ typedef struct MicropixelTestOpusState {
     int decode_plc_calls;
     int encoder_destroy_calls;
     int decoder_destroy_calls;
+    OpusEncoder encoder;
+    OpusDecoder decoder;
 } MicropixelTestOpusState;
 
-static inline MicropixelTestOpusState* micropixel_test_opus_state(void) {
+MICROPIXEL_TEST_OPUS_INLINE MicropixelTestOpusState* micropixel_test_opus_state(void) {
     static MicropixelTestOpusState state;
     return &state;
 }
 
-static inline OpusEncoder* opus_encoder_create(opus_int32 Fs, int channels, int application, int* error) {
+MICROPIXEL_TEST_OPUS_INLINE OpusEncoder* opus_encoder_create(opus_int32 Fs, int channels, int application, int* error) {
     (void)application;
-    static OpusEncoder encoder;
     MicropixelTestOpusState* state = micropixel_test_opus_state();
     if (state->fail_encoder_create) {
         if (error != NULL) *error = OPUS_BAD_ARG;
         return NULL;
     }
-    encoder.sample_rate = Fs;
-    encoder.channels = channels;
+    state->encoder.sample_rate = Fs;
+    state->encoder.channels = channels;
     if (error != NULL) *error = OPUS_OK;
-    return &encoder;
+    return &state->encoder;
 }
 
-static inline void opus_encoder_destroy(OpusEncoder* st) {
+MICROPIXEL_TEST_OPUS_INLINE void opus_encoder_destroy(OpusEncoder* st) {
     if (st != NULL) ++micropixel_test_opus_state()->encoder_destroy_calls;
 }
 
-static inline int opus_encoder_ctl(OpusEncoder* st, int request, ...) {
+MICROPIXEL_TEST_OPUS_INLINE int opus_encoder_ctl(OpusEncoder* st, int request, ...) {
     MicropixelTestOpusState* state = micropixel_test_opus_state();
     if (st == NULL || state->fail_ctl) return OPUS_BAD_ARG;
     va_list args;
@@ -78,8 +82,8 @@ static inline int opus_encoder_ctl(OpusEncoder* st, int request, ...) {
     return OPUS_OK;
 }
 
-static inline opus_int32 opus_encode(OpusEncoder* st, const opus_int16* pcm, int frame_size, unsigned char* data,
-                                     opus_int32 max_data_bytes) {
+MICROPIXEL_TEST_OPUS_INLINE opus_int32 opus_encode(OpusEncoder* st, const opus_int16* pcm, int frame_size,
+                                                   unsigned char* data, opus_int32 max_data_bytes) {
     (void)st;
     if (pcm == NULL || data == NULL || frame_size <= 0 || max_data_bytes < 4) return OPUS_BAD_ARG;
     ++micropixel_test_opus_state()->encode_calls;
@@ -90,25 +94,24 @@ static inline opus_int32 opus_encode(OpusEncoder* st, const opus_int16* pcm, int
     return 4;
 }
 
-static inline OpusDecoder* opus_decoder_create(opus_int32 Fs, int channels, int* error) {
-    static OpusDecoder decoder;
+MICROPIXEL_TEST_OPUS_INLINE OpusDecoder* opus_decoder_create(opus_int32 Fs, int channels, int* error) {
     MicropixelTestOpusState* state = micropixel_test_opus_state();
     if (state->fail_decoder_create) {
         if (error != NULL) *error = OPUS_BAD_ARG;
         return NULL;
     }
-    decoder.sample_rate = Fs;
-    decoder.channels = channels;
+    state->decoder.sample_rate = Fs;
+    state->decoder.channels = channels;
     if (error != NULL) *error = OPUS_OK;
-    return &decoder;
+    return &state->decoder;
 }
 
-static inline void opus_decoder_destroy(OpusDecoder* st) {
+MICROPIXEL_TEST_OPUS_INLINE void opus_decoder_destroy(OpusDecoder* st) {
     if (st != NULL) ++micropixel_test_opus_state()->decoder_destroy_calls;
 }
 
-static inline int opus_decode(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm,
-                              int frame_size, int decode_fec) {
+MICROPIXEL_TEST_OPUS_INLINE int opus_decode(OpusDecoder* st, const unsigned char* data, opus_int32 len, opus_int16* pcm,
+                                            int frame_size, int decode_fec) {
     (void)st;
     (void)decode_fec;
     if (pcm == NULL || frame_size <= 0) return OPUS_BAD_ARG;

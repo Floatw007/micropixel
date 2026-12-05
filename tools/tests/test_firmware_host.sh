@@ -684,6 +684,15 @@ build_and_run blocks_model \
     "$workspace_root/guest/apps/blocks/blocks_model.cpp" \
     "$workspace_root/guest/apps/blocks/blocks_model_test.cpp"
 
+# Bear preferences, pet state machine, and settings hit-test geometry.
+build_and_run bear_behavior \
+    -DMICROPIXEL_MODEL_TESTING \
+    "$workspace_root/tools/tests/test_bear_behavior.cpp" \
+    "$workspace_root/guest/apps/bear/bear_preferences.cpp" \
+    "$workspace_root/guest/apps/bear/bear_pet_rig.cpp" \
+    "$workspace_root/guest/apps/bear/bear_settings_ui.cpp" \
+    "$workspace_root/guest/apps/bear/bear_voice_bridge.cpp"
+
 # Voice host subcomponents: profile/preferences store, session state, and audio pipeline.
 build_and_run voice_components \
     -pthread \

@@ -168,7 +168,8 @@ menu "MicroPixel board backends"
             has no wired GT911 interrupt, so touch uses adaptive polling.
             Also publish the onboard ESP32-C6 over the official ESP-Hosted
             SDIO wiring and expose MPX1 local control through ESP32-P4 USB
-            Serial/JTAG. Audio, camera and SD card remain outside this profile.
+            Serial/JTAG. Camera remains outside this profile; onboard
+            ES8311/NS4150 audio and microSD BundleFS storage are enabled.
 
     config MICROPIXEL_FUNCTION_EV_IDLE_FREQUENCY_TELEMETRY
         bool "Measure ESP32-P4 Function EV idle CPU-frequency residency"
