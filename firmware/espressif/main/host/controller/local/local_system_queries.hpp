@@ -27,9 +27,8 @@ class LocalSystemQueries final {
                             LocalCommandWorkspace& workspace, const Mpx1ResponseSink& responses);
     void HandleLogRead(uint32_t request_id, std::string_view arguments, LocalCommandWorkspace& workspace,
                        const Mpx1ResponseSink& responses);
-    void HandleDeviceStatus(uint32_t request_id, std::string_view arguments,
-                            control::HostSnapshot* snapshot_workspace, LocalCommandWorkspace& workspace,
-                            const Mpx1ResponseSink& responses);
+    void HandleDeviceStatus(uint32_t request_id, std::string_view arguments, control::HostSnapshot* snapshot_workspace,
+                            LocalCommandWorkspace& workspace, const Mpx1ResponseSink& responses);
     void HandleTaskDiagnostics(uint32_t request_id, std::string_view arguments, LocalCommandWorkspace& workspace,
                                const Mpx1ResponseSink& responses);
     void HandleDeviceReboot(uint32_t request_id, std::string_view arguments, const Mpx1ResponseSink& responses);

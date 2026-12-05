@@ -110,8 +110,7 @@ bool VoiceAudioPipeline::StartSender(AudioPacketSendCallback callback, void* con
     audio_queue_high_water_.store(0U, std::memory_order_release);
     audio_sender_running_.store(true, std::memory_order_release);
     if (xTaskCreatePinnedToCore(AudioSenderTaskEntry, "voice_ws_send", kAudioSenderStackBytes, this,
-                                task_policy::kHostPriority, &sender_task_handle_,
-                                task_policy::kSystemCore) != pdPASS) {
+                                task_policy::kHostPriority, &sender_task_handle_, task_policy::kSystemCore) != pdPASS) {
         sender_task_handle_ = nullptr;
         audio_sender_running_.store(false, std::memory_order_release);
         return false;
@@ -149,9 +148,9 @@ void VoiceAudioPipeline::RunAudioSender() {
         if (xQueueReceive(audio_queue_, &sender_frame_workspace_, portMAX_DELAY) != pdTRUE) continue;
         if (sender_frame_workspace_.sample_count == 0U) break;
         const int64_t encode_started = esp_timer_get_time();
-        const int encoded = opus_encode(encoder_, sender_frame_workspace_.samples.data(),
-                                        sender_frame_workspace_.sample_count, packet_workspace_.data(),
-                                        packet_workspace_.size());
+        const int encoded =
+            opus_encode(encoder_, sender_frame_workspace_.samples.data(), sender_frame_workspace_.sample_count,
+                        packet_workspace_.data(), packet_workspace_.size());
         const uint64_t encode_us = static_cast<uint64_t>(esp_timer_get_time() - encode_started);
         encode_total_us += encode_us;
         encode_max_us = std::max(encode_max_us, encode_us);
@@ -229,8 +228,8 @@ void VoiceAudioPipeline::DecodeAndBufferDownlink(const uint8_t* opus_payload, si
         decoded_frames = opus_decode(decoder, nullptr, 0, decode_workspace_.data(), kFrameSamples, 0);
     }
     if (decoded_frames <= 0) {
-        decoded_frames = opus_decode(decoder, opus_payload, static_cast<int>(payload_length),
-                                     decode_workspace_.data(), kFrameSamples, 0);
+        decoded_frames = opus_decode(decoder, opus_payload, static_cast<int>(payload_length), decode_workspace_.data(),
+                                     kFrameSamples, 0);
     }
     if (decoded_frames <= 0 || static_cast<uint32_t>(decoded_frames) > decode_workspace_.size()) return;
     bool should_start = false;

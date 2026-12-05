@@ -68,9 +68,7 @@ class VoiceProfileStore final {
     [[nodiscard]] const VoiceProfileData& ActiveProfileForSession() const { return profile_; }
 
     [[nodiscard]] micropixel_voice_preferences_t GetPreferences() const;
-    [[nodiscard]] bool LocalCommandsEnabled() const {
-        return local_commands_enabled_.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] bool LocalCommandsEnabled() const { return local_commands_enabled_.load(std::memory_order_acquire); }
     [[nodiscard]] const std::atomic<bool>& LocalCommandsEnabledRef() const { return local_commands_enabled_; }
     [[nodiscard]] int32_t UpdatePreferences(const micropixel_voice_set_preferences_request_t& request,
                                             micropixel_voice_preferences_t& updated_out, bool& changed_out);

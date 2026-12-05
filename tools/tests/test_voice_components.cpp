@@ -34,8 +34,8 @@ void Require(bool condition) {
     if (!condition) std::abort();
 }
 
-std::vector<uint8_t> BuildProfileWire(uint32_t revision, uint16_t flags, const std::string& url,
-                                      const std::string& ca, const std::string& token) {
+std::vector<uint8_t> BuildProfileWire(uint32_t revision, uint16_t flags, const std::string& url, const std::string& ca,
+                                      const std::string& token) {
     VoiceProfileWireHeader header{};
     header.magic = kVoiceProfileMagic;
     header.version = kVoiceProfileVersion;

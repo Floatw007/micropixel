@@ -123,8 +123,7 @@ void TestMpx1Protocol() {
     Require(DecodeLaunchArguments("", launch) && launch.count == 0U);
 
     const std::string valid_args = std::string("alpha\0", 6U) + std::string("beta\0", 5U);
-    const std::string valid_b64 =
-        EncodeBase64(std::vector<uint8_t>(valid_args.begin(), valid_args.end()));
+    const std::string valid_b64 = EncodeBase64(std::vector<uint8_t>(valid_args.begin(), valid_args.end()));
     Require(DecodeLaunchArguments(valid_b64, launch));
     Require(launch.count == 2U && std::strcmp(launch.bytes + launch.offsets[0], "alpha") == 0);
     Require(std::strcmp(launch.bytes + launch.offsets[1], "beta") == 0);
@@ -170,8 +169,7 @@ void TestChunkedSecretTransfer() {
                 recorder.entries.back().detail == "TERMINAL_CONFIG_READY 3072");
 
         transfer.HandleBegin(3U, "6 " + hex, sink);
-        Require(recorder.entries.back().status == "ERROR" &&
-                recorder.entries.back().detail == "terminal_config_busy");
+        Require(recorder.entries.back().status == "ERROR" && recorder.entries.back().detail == "terminal_config_busy");
 
         // Commit before full chunks -> incomplete.
         transfer.HandleCommit(2U, "", nullptr, nullptr, sink);
@@ -183,8 +181,7 @@ void TestChunkedSecretTransfer() {
 
         // Valid chunk.
         transfer.HandleChunk(2U, "0 " + EncodeBase64(payload), sink);
-        Require(recorder.entries.back().status == "OK" &&
-                recorder.entries.back().detail == "TERMINAL_CONFIG_CHUNK 6");
+        Require(recorder.entries.back().status == "OK" && recorder.entries.back().detail == "TERMINAL_CONFIG_CHUNK 6");
 
         struct CommitCapture final {
             int32_t return_status{MICROPIXEL_STATUS_OK};

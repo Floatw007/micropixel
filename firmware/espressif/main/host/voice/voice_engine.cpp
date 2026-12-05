@@ -24,19 +24,15 @@ constexpr int8_t kLocalVolumeStepPercent = 10;
 }  // namespace
 
 VoiceEngine::VoiceEngine(device::Audio& audio, device::AudioInput& input, network::Network& network)
-    : audio_(audio),
-      input_(input),
-      network_(network),
-      audio_pipeline_(audio),
-      speech_frontend_(input, this) {
+    : audio_(audio), input_(input), network_(network), audio_pipeline_(audio), speech_frontend_(input, this) {
     if (!audio_pipeline_.valid()) {
         ESP_LOGE(kTag, "unable to create voice audio queue");
         return;
     }
     (void)profile_store_.LoadProfile();
     profile_store_.LoadPreferences();
-    if (!speech_frontend_.Initialize(profile_store_.LocalCommandsEnabledRef(), OnSpeechWakeWord,
-                                     OnSpeechLocalCommand, IsSpeechSessionActive, this)) {
+    if (!speech_frontend_.Initialize(profile_store_.LocalCommandsEnabledRef(), OnSpeechWakeWord, OnSpeechLocalCommand,
+                                     IsSpeechSessionActive, this)) {
         ESP_LOGW(kTag, "ESP-SR wake listener is unavailable");
     }
 }
@@ -124,9 +120,7 @@ int32_t VoiceEngine::CancelSession() {
     return MICROPIXEL_STATUS_OK;
 }
 
-int32_t VoiceEngine::GetState(micropixel_voice_state_response_t& state) const {
-    return session_state_.GetState(state);
-}
+int32_t VoiceEngine::GetState(micropixel_voice_state_response_t& state) const { return session_state_.GetState(state); }
 
 int32_t VoiceEngine::ReadText(uint8_t kind, uint32_t revision, uint32_t offset, std::span<uint8_t> destination,
                               device::VoiceTextResult& result) const {
@@ -216,8 +210,8 @@ void VoiceEngine::OnSpeechWakeWord(void* context) {
 void VoiceEngine::OnSpeechLocalCommand(void* context, uint8_t command_id) {
     if (context == nullptr || command_id == 0U) return;
     uint8_t expected = 0U;
-    (void)static_cast<VoiceEngine*>(context)->local_command_pending_.compare_exchange_strong(
-        expected, command_id, std::memory_order_acq_rel);
+    (void)static_cast<VoiceEngine*>(context)->local_command_pending_.compare_exchange_strong(expected, command_id,
+                                                                                             std::memory_order_acq_rel);
 }
 
 bool VoiceEngine::IsSpeechSessionActive(void* context) {
@@ -230,7 +224,7 @@ bool VoiceEngine::SendAudioPacket(void* context, const uint8_t* packet, size_t l
     auto* self = static_cast<VoiceEngine*>(context);
     const VoiceSessionIdentity identity = self->session_state_.SnapshotIdentity();
     return self->transport_.SendAudioFrame(identity.session_id, identity.generation, sequence, timestamp_us, packet,
-                                             length);
+                                           length);
 }
 
 VoiceSessionIdentity VoiceEngine::CurrentSessionIdentity() const { return session_state_.SnapshotIdentity(); }
@@ -338,10 +332,10 @@ void VoiceEngine::RunSession() {
         (void)WaitForTransportReady(5000U, true, false);
         if (FinishPendingLocalCommand()) return;
         const VoiceSessionIdentity identity = session_state_.SnapshotIdentity();
-        const int start_length = std::snprintf(
-            session_start_message_.data(), session_start_message_.size(),
-            "{\"type\":\"session.start\",\"session_id\":%" PRIu32 ",\"generation\":%" PRIu32 "}",
-            identity.session_id, identity.generation);
+        const int start_length =
+            std::snprintf(session_start_message_.data(), session_start_message_.size(),
+                          "{\"type\":\"session.start\",\"session_id\":%" PRIu32 ",\"generation\":%" PRIu32 "}",
+                          identity.session_id, identity.generation);
         if (!transport_.IsReady() || start_length <= 0 ||
             static_cast<size_t>(start_length) >= session_start_message_.size() ||
             !transport_.SendText(session_start_message_.data())) {
@@ -481,9 +475,8 @@ void VoiceEngine::RunSession() {
             frame_offset += copied;
         }
         if (frame_offset != kFrameSamples) {
-            session_state_.FinishSession(read_status == MICROPIXEL_STATUS_OK
-                                             ? static_cast<int32_t>(MICROPIXEL_STATUS_INTERNAL)
-                                             : read_status);
+            session_state_.FinishSession(
+                read_status == MICROPIXEL_STATUS_OK ? static_cast<int32_t>(MICROPIXEL_STATUS_INTERNAL) : read_status);
             DestroyTransport();
             return;
         }
@@ -493,7 +486,7 @@ void VoiceEngine::RunSession() {
             return;
         }
     }
-    const char* capture_reason = session_state_.IsCancelled()                              ? "cancelled"
+    const char* capture_reason = session_state_.IsCancelled()                                ? "cancelled"
                                  : local_command != 0U                                       ? "local_command"
                                  : !speech_seen && captured_frames >= kNoSpeechCaptureFrames ? "no_speech_timeout"
                                  : speech_seen && silent_frames >= kSilenceCommitFrames      ? "vad_silence"
@@ -557,7 +550,7 @@ void VoiceEngine::RunSession() {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     audio_pipeline_.LogPlaybackSummary();
-    session_state_.FinishSession(session_state_.IsCancelled()          ? MICROPIXEL_STATUS_CANCELLED
+    session_state_.FinishSession(session_state_.IsCancelled()           ? MICROPIXEL_STATUS_CANCELLED
                                  : audio_pipeline_.IsPlaybackFinished() ? MICROPIXEL_STATUS_OK
                                                                         : MICROPIXEL_STATUS_TIMEOUT);
     DestroyTransport();

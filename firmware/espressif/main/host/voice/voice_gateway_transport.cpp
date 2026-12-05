@@ -24,8 +24,8 @@ void Store64(uint8_t* out, uint64_t value) {
 }
 
 uint32_t Load32(const uint8_t* in) {
-    return static_cast<uint32_t>(in[0]) | (static_cast<uint32_t>(in[1]) << 8U) |
-           (static_cast<uint32_t>(in[2]) << 16U) | (static_cast<uint32_t>(in[3]) << 24U);
+    return static_cast<uint32_t>(in[0]) | (static_cast<uint32_t>(in[1]) << 8U) | (static_cast<uint32_t>(in[2]) << 16U) |
+           (static_cast<uint32_t>(in[3]) << 24U);
 }
 
 }  // namespace
@@ -98,10 +98,9 @@ bool VoiceGatewayTransport::SendText(const char* text, uint32_t timeout_ms) {
 
 bool VoiceGatewayTransport::SendCancel(uint32_t session_id, uint32_t generation) {
     std::array<char, 128U> message{};
-    const int length = std::snprintf(message.data(), message.size(),
-                                     "{\"type\":\"session.cancel\",\"session_id\":%" PRIu32 ",\"generation\":%" PRIu32
-                                     "}",
-                                     session_id, generation);
+    const int length = std::snprintf(
+        message.data(), message.size(),
+        "{\"type\":\"session.cancel\",\"session_id\":%" PRIu32 ",\"generation\":%" PRIu32 "}", session_id, generation);
     if (length <= 0 || static_cast<size_t>(length) >= message.size()) return false;
     return SendText(message.data(), kCancelTimeoutMs);
 }

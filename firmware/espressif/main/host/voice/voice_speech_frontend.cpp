@@ -299,8 +299,8 @@ void VoiceSpeechFrontend::RunSpeechFeed() {
                 ESP_LOGI(kTag, "speech capture first read: requested=%" PRIu32, requested);
                 logged_first_read_request = true;
             }
-            last_read_status = input_.ReadCapture(capture_owner_, speech_feed_workspace_.data() + offset, requested,
-                                                  frames);
+            last_read_status =
+                input_.ReadCapture(capture_owner_, speech_feed_workspace_.data() + offset, requested, frames);
             actual_frames += frames;
             if (last_read_status == MICROPIXEL_STATUS_OK && frames == requested && !logged_first_read) {
                 ESP_LOGI(kTag, "speech capture first read completed: frames=%" PRIu32, frames);
@@ -427,7 +427,7 @@ VoiceSpeechFrontend::HandshakeBufferSnapshot VoiceSpeechFrontend::FinishHandshak
 }
 
 void VoiceSpeechFrontend::CopyHandshakeSlice(uint32_t oldest, uint32_t start_offset, int16_t* destination,
-                                               uint32_t count) const {
+                                             uint32_t count) const {
     for (uint32_t index = 0U; index < count; ++index) {
         destination[index] = handshake_capture_[(oldest + start_offset + index) % kHandshakeCaptureFrames];
     }
@@ -481,8 +481,8 @@ void VoiceSpeechFrontend::RunSessionVadStep(const int16_t* samples, uint32_t fra
                 vadnet_speech_inout = result->vad_state == VAD_SPEECH;
                 if (local_command_inout == 0U && result->data != nullptr && result->data_size > 0 &&
                     (result->data_size % static_cast<int>(sizeof(int16_t))) == 0) {
-                    local_command_inout = FeedLocalCommands(
-                        result->data, static_cast<uint32_t>(result->data_size) / sizeof(int16_t));
+                    local_command_inout =
+                        FeedLocalCommands(result->data, static_cast<uint32_t>(result->data_size) / sizeof(int16_t));
                 }
             }
             session_vad_workspace_size_ = 0U;

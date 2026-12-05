@@ -61,9 +61,7 @@ class VoiceAudioPipeline final {
     [[nodiscard]] bool IsPlaybackFinished() const { return playback_finished_.load(std::memory_order_acquire); }
     [[nodiscard]] uint16_t QueueDepth() const;
     [[nodiscard]] uint16_t QueueHighWater() const;
-    [[nodiscard]] uint32_t FramesSent() const {
-        return audio_sender_frames_sent_.load(std::memory_order_relaxed);
-    }
+    [[nodiscard]] uint32_t FramesSent() const { return audio_sender_frames_sent_.load(std::memory_order_relaxed); }
     [[nodiscard]] uint32_t FramesDropped() const { return audio_queue_dropped_.load(std::memory_order_relaxed); }
     void LogPlaybackSummary() const;
 

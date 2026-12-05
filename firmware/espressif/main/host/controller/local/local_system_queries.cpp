@@ -222,18 +222,18 @@ void LocalSystemQueries::HandleDeviceStatus(uint32_t request_id, std::string_vie
     std::memset(detail.data(), 0, detail.size());
     const char* active_app =
         snapshot_workspace->active_app_id[0] != '\0' ? snapshot_workspace->active_app_id.data() : "-";
-    const int length = std::snprintf(
-        detail.data(), detail.size(),
-        "DEVICE_STATUS %.*s %.*s %.*s %" PRIu64 " %s %s %" PRIu32 " %" PRIu64 " %" PRIu64 " %zu %zu %" PRIu32
-        " %" PRIu32 " %u %u %u",
-        static_cast<int>(version_size), version.data(), static_cast<int>(board_size), board.data(),
-        static_cast<int>(chip_size), chip.data(), static_cast<uint64_t>(esp_timer_get_time() / 1000), active_app,
-        snapshot_workspace->lifecycle.data(), snapshot_workspace->catalog.count,
-        snapshot_workspace->catalog.store_used_bytes, snapshot_workspace->catalog.store_total_bytes,
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), board_info_.display.width_pixels,
-        board_info_.display.height_pixels, network.available ? 1U : 0U, network.enabled ? 1U : 0U,
-        network.connected ? 1U : 0U);
+    const int length =
+        std::snprintf(detail.data(), detail.size(),
+                      "DEVICE_STATUS %.*s %.*s %.*s %" PRIu64 " %s %s %" PRIu32 " %" PRIu64 " %" PRIu64
+                      " %zu %zu %" PRIu32 " %" PRIu32 " %u %u %u",
+                      static_cast<int>(version_size), version.data(), static_cast<int>(board_size), board.data(),
+                      static_cast<int>(chip_size), chip.data(), static_cast<uint64_t>(esp_timer_get_time() / 1000),
+                      active_app, snapshot_workspace->lifecycle.data(), snapshot_workspace->catalog.count,
+                      snapshot_workspace->catalog.store_used_bytes, snapshot_workspace->catalog.store_total_bytes,
+                      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                      heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), board_info_.display.width_pixels,
+                      board_info_.display.height_pixels, network.available ? 1U : 0U, network.enabled ? 1U : 0U,
+                      network.connected ? 1U : 0U);
     if (length <= 0 || static_cast<size_t>(length) >= detail.size()) {
         (void)responses.Send(request_id, "ERROR", "response_too_large");
         return;

@@ -77,8 +77,7 @@ bool ParseSha256(std::string_view text, std::array<uint8_t, 32U>& digest) {
     return true;
 }
 
-bool DecodeLaunchArguments(std::string_view encoded,
-                           micropixel_system_launch_arguments_response_t& launch_arguments) {
+bool DecodeLaunchArguments(std::string_view encoded, micropixel_system_launch_arguments_response_t& launch_arguments) {
     ResetLaunchArguments(launch_arguments);
     if (encoded.empty()) return true;
     size_t decoded_size = 0U;

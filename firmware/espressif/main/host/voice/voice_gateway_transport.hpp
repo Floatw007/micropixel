@@ -25,8 +25,7 @@ class VoiceGatewayEventListener {
     virtual void OnGatewayResponseTextFinal() = 0;
     virtual void OnGatewayResponseAudioStart() = 0;
     virtual void OnGatewayResponseAudioStop() = 0;
-    virtual void OnGatewayResponseAudioFrame(uint32_t sequence, const uint8_t* opus_payload,
-                                             size_t payload_length) = 0;
+    virtual void OnGatewayResponseAudioFrame(uint32_t sequence, const uint8_t* opus_payload, size_t payload_length) = 0;
     virtual void OnGatewaySessionEnded() = 0;
     virtual void OnGatewayError() = 0;
 };

@@ -58,8 +58,8 @@ template <typename Integer>
     return error == std::errc{} && parsed_end == end;
 }
 
-[[nodiscard]] bool ParseFrameHeader(std::string_view line, uint32_t& request_id_out,
-                                    std::string_view& operation_out, std::string_view& arguments_out);
+[[nodiscard]] bool ParseFrameHeader(std::string_view line, uint32_t& request_id_out, std::string_view& operation_out,
+                                    std::string_view& arguments_out);
 [[nodiscard]] bool ValidAppId(std::string_view app_id);
 [[nodiscard]] bool ParseSha256(std::string_view text, std::array<uint8_t, 32U>& digest);
 [[nodiscard]] bool DecodeLaunchArguments(std::string_view encoded,

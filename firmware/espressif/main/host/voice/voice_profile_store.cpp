@@ -205,7 +205,7 @@ micropixel_voice_preferences_t VoiceProfileStore::GetPreferences() const {
 }
 
 int32_t VoiceProfileStore::UpdatePreferences(const micropixel_voice_set_preferences_request_t& request,
-                                               micropixel_voice_preferences_t& updated_out, bool& changed_out) {
+                                             micropixel_voice_preferences_t& updated_out, bool& changed_out) {
     constexpr uint16_t kKnownMask =
         MICROPIXEL_VOICE_PREFERENCE_RESPONSE_GAIN | MICROPIXEL_VOICE_PREFERENCE_LOCAL_COMMANDS;
     changed_out = false;

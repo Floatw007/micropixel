@@ -54,7 +54,7 @@ class VoiceSessionState final {
     void AppendText(uint8_t kind, const char* text, size_t length, bool final);
     void ReplaceTranscript(const char* text, size_t length, bool final);
     [[nodiscard]] int32_t ReadText(uint8_t kind, uint32_t revision, uint32_t offset, std::span<uint8_t> destination,
-                                     device::VoiceTextResult& result) const;
+                                   device::VoiceTextResult& result) const;
     [[nodiscard]] int32_t GetState(micropixel_voice_state_response_t& state) const;
     void FillDiagnostics(micropixel_voice_diagnostics_t& diagnostics) const;
 
