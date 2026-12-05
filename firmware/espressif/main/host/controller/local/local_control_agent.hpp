@@ -1,18 +1,19 @@
 #pragma once
 
-#include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 
 #include "device/contracts/board_info.hpp"
 #include "device/contracts/local_control.hpp"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "host/controller/control_dispatcher.hpp"
+#include "host/controller/local/chunked_secret_transfer.hpp"
+#include "host/controller/local/local_install_session.hpp"
+#include "host/controller/local/local_system_queries.hpp"
+#include "host/controller/local/mpx1_protocol.hpp"
 #include "host/logging/system_log_buffer.hpp"
 #include "host/network/network.hpp"
 #include "host/voice/voice_engine.hpp"
@@ -36,43 +37,14 @@ class LocalControlAgent final {
     void Stop();
 
    private:
-    static constexpr size_t kResponseCapacity = 2048U;
     static constexpr UBaseType_t kResponseQueueCapacity = 8U;
-
-    struct Response final {
-        std::array<char, kResponseCapacity> text{};
-    };
-
-    struct CommandWorkspace final {
-        Response response{};
-        std::array<char, kResponseCapacity> detail{};
-        std::array<unsigned char, 1400U> encoded{};
-    };
-
-    struct InstallSession final {
-        uint32_t install_token{};
-        uint8_t* data{};
-        size_t size{};
-        size_t received{};
-        uint32_t request_id{};
-        TickType_t last_activity{};
-        std::array<char, control::kAppIdCapacity> app_id{};
-        std::array<uint8_t, 32U> sha256{};
-    };
-
-    struct TerminalConfigSession final {
-        uint8_t* data{};
-        size_t size{};
-        size_t received{};
-        uint32_t request_id{};
-        std::array<uint8_t, 32U> sha256{};
-    };
 
     static void ReceiveCommand(void* context, const char* command);
     static bool ProvideResponse(void* context, char* response, size_t capacity);
     static bool ReceiveHostResult(void* context, const control::HostResult& result);
-    static void InstallTimeoutElapsed(void* context);
-    static void RestartTimerElapsed(void* context);
+    static bool QueueResponseCallback(void* context, uint32_t request_id, const char* status, const char* detail);
+    static int32_t CommitTerminalProfile(void* context, std::span<const uint8_t> bytes);
+    static int32_t CommitVoiceProfile(void* context, std::span<const uint8_t> bytes);
 
     void HandleCommand(const char* command);
     [[nodiscard]] bool PollResponse(char* response, size_t capacity);
@@ -81,57 +53,28 @@ class LocalControlAgent final {
     [[nodiscard]] bool QueueHostCommand(
         uint32_t request_id, control::HostCommandType type, std::string_view app_id = {},
         const micropixel_system_launch_arguments_response_t* launch_arguments = nullptr);
-    void HandleAppList(uint32_t request_id, std::string_view arguments);
-    void HandleAppLastError(uint32_t request_id, std::string_view arguments);
-    void HandleLogRead(uint32_t request_id, std::string_view arguments);
     void HandleInputSequence(uint32_t request_id, std::string_view arguments);
-    void HandleDeviceStatus(uint32_t request_id, std::string_view arguments);
-    void HandleTaskDiagnostics(uint32_t request_id, std::string_view arguments);
-    void HandleDeviceReboot(uint32_t request_id, std::string_view arguments);
-    void HandleInstallBegin(uint32_t request_id, std::string_view arguments);
-    void HandleInstallChunk(uint32_t request_id, std::string_view arguments);
-    void HandleInstallCommit(uint32_t request_id, std::string_view arguments);
-    void HandleInstallAbort(uint32_t request_id, std::string_view arguments);
-    void HandleTerminalConfigureBegin(uint32_t request_id, std::string_view arguments);
-    void HandleTerminalConfigureChunk(uint32_t request_id, std::string_view arguments);
-    void HandleTerminalConfigureCommit(uint32_t request_id, std::string_view arguments);
-    void HandleTerminalConfigureAbort(uint32_t request_id, std::string_view arguments);
     void HandleTerminalStatus(uint32_t request_id, std::string_view arguments);
     void HandleTerminalClear(uint32_t request_id, std::string_view arguments);
-    void HandleVoiceConfigureBegin(uint32_t request_id, std::string_view arguments);
-    void HandleVoiceConfigureChunk(uint32_t request_id, std::string_view arguments);
-    void HandleVoiceConfigureCommit(uint32_t request_id, std::string_view arguments);
-    void HandleVoiceConfigureAbort(uint32_t request_id, std::string_view arguments);
     void HandleVoiceStatus(uint32_t request_id, std::string_view arguments);
     void HandleVoiceClear(uint32_t request_id, std::string_view arguments);
-    void AbortTerminalConfigure();
-    void AbortVoiceConfigure();
-    [[nodiscard]] bool ArmInstallTimeout(uint64_t delay_us);
-    void DisarmInstallTimeout();
-    void AbortInstall();
-    void ExpireInstallIfNeeded();
+    [[nodiscard]] Mpx1ResponseSink ResponseSink();
 
     device::LocalControl& transport_;
     control::ControlDispatcher& controls_;
-    logging::SystemLogBuffer& system_logs_;
-    const device::BoardInfo& board_info_;
-    host::network::Network& network_;
     platform::network::ManagedHttpClient& managed_network_;
     host::voice::VoiceEngine& voice_;
-    host::network::NetworkSnapshot network_workspace_{};
     StaticQueue_t response_queue_storage_{};
     uint8_t* response_queue_bytes_{};
     QueueHandle_t response_queue_{};
     StaticSemaphore_t response_workspace_mutex_storage_{};
     SemaphoreHandle_t response_workspace_mutex_{};
-    CommandWorkspace* command_workspace_{};
+    LocalCommandWorkspace* command_workspace_{};
     control::HostSnapshot* snapshot_workspace_{};
-    InstallSession install_{};
-    TerminalConfigSession terminal_config_{};
-    TerminalConfigSession voice_config_{};
-    esp_timer_handle_t install_timer_{};
-    esp_timer_handle_t restart_timer_{};
-    std::atomic<bool> install_timeout_due_{};
+    LocalInstallSession install_session_;
+    ChunkedSecretTransfer terminal_transfer_;
+    ChunkedSecretTransfer voice_transfer_;
+    LocalSystemQueries queries_;
     bool started_{};
 };
 

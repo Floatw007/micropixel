@@ -694,6 +694,17 @@ build_and_run voice_components \
     "$workspace_root/firmware/espressif/main/host/voice/voice_session_state.cpp" \
     "$workspace_root/firmware/espressif/main/host/voice/voice_audio_pipeline.cpp"
 
+# Local control host subcomponents: MPX1 protocol, secret transfer, and install session.
+build_and_run local_control_components \
+    -pthread \
+    -I "$workspace_root/tools/tests/local_control_stubs" \
+    "$workspace_root/tools/tests/test_local_control_components.cpp" \
+    "$workspace_root/firmware/espressif/main/device/text.cpp" \
+    "$workspace_root/firmware/espressif/main/host/controller/control_dispatcher.cpp" \
+    "$workspace_root/firmware/espressif/main/host/controller/local/mpx1_protocol.cpp" \
+    "$workspace_root/firmware/espressif/main/host/controller/local/chunked_secret_transfer.cpp" \
+    "$workspace_root/firmware/espressif/main/host/controller/local/local_install_session.cpp"
+
 # Exercise real LVGL flex layout and scrolling, including the compact 320x240 Hall.
 cmake -S "$workspace_root/tools/tests/lvgl_ui" -B "$test_output_dir/lvgl-ui" \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_BUILD_TYPE=Release
