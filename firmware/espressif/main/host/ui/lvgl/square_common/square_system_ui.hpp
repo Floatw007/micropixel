@@ -94,6 +94,20 @@ class SquareSystemUi final : public host_ui::SystemUi {
     void UpdatePerformanceOverlay(bool enabled, const CpuUsageSample& cpu) override;
     void ApplyBrightness(uint8_t percent) override;
     void ApplyVolume(uint8_t percent) override;
+    [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowBearHome(const host_ui::BearHomeModel& model,
+                                                                           host_ui::SystemUiActionSink action_sink,
+                                                                           void* action_context) override;
+    void UpdateBearHome(const host_ui::BearHomeModel& model) override;
+    void LeaveBearHome() override;
+    void SetBearCapsuleVisible(bool visible, bear::BearMood mood, host_ui::SystemUiActionSink action_sink,
+                               void* action_context) override;
+    void UpdateBearCapsule(bear::BearMood mood, float speech_level) override;
+    void ShowTransientToast(const char* text, uint32_t duration_ms) override;
+    [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowBearSettings(const host_ui::BearSettingsModel& model,
+                                                                               host_ui::SystemUiActionSink action_sink,
+                                                                               void* action_context) override;
+    void UpdateBearSettings(const host_ui::BearSettingsModel& model) override;
+    void LeaveBearSettings() override;
     [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowShutdown() override;
 
    private:

@@ -50,6 +50,7 @@ class VoiceGatewayTransport final {
     [[nodiscard]] bool IsConnected() const { return connected_.load(std::memory_order_acquire); }
     [[nodiscard]] bool IsReady() const { return ready_.load(std::memory_order_acquire); }
     [[nodiscard]] bool IsSessionStarted() const { return session_started_.load(std::memory_order_acquire); }
+    void ResetSessionStarted() { session_started_.store(false, std::memory_order_release); }
 
     [[nodiscard]] bool SendText(const char* text, uint32_t timeout_ms = kSendTimeoutMs);
     [[nodiscard]] bool SendCancel(uint32_t session_id, uint32_t generation);

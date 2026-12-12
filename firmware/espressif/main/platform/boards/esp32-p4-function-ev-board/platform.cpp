@@ -61,7 +61,7 @@ esp_err_t ProtectUsbLocalControlFromLightSleep(esp_pm_lock_handle_t& lock) {
 
 esp_err_t InitializeLvgl(board_detail::BoardState& state) {
     esp_lv_adapter_config_t adapter_config{};
-    adapter_config.task_stack_size = ESP_LV_ADAPTER_DEFAULT_STACK_SIZE;
+    adapter_config.task_stack_size = 10240U;
     adapter_config.stack_in_psram = false;
     adapter_config.task_priority = task_policy::kDisplayPriority;
     adapter_config.task_core_id = task_policy::kSystemCore;

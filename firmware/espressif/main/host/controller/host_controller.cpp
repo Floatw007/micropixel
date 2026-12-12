@@ -8,6 +8,7 @@
 #include <ctime>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include "device/contracts/battery.hpp"
 #include "device/contracts/cellular.hpp"
 #include "device/contracts/power.hpp"
+#include "device/contracts/voice.hpp"
 #include "device/contracts/wifi.hpp"
 #include "device/device_services.hpp"
 #include "esp_app_desc.h"
@@ -38,9 +40,12 @@
 #include "host/logging/system_log_buffer.hpp"
 #include "host/time/system_time.hpp"
 #include "host/ui/app_management_model.hpp"
+#include "host/ui/bear/bear_sfx.hpp"
 #include "host/ui/hall_install_model.hpp"
 #include "host/ui/system_settings_store.hpp"
 #include "host/ui/system_shell.hpp"
+#include "host/ui/ui_text.hpp"
+#include "host/voice/host_voice_commands.hpp"
 #include "platform/memory/ext_ram_bss.hpp"
 #include "runtime/app_runtime.hpp"
 #include "runtime/bundle/app_environment.hpp"
@@ -246,18 +251,27 @@ void FillHallModel(host_ui::HallModel& model, const runtime::InstalledAppCatalog
     model.transition_trigger_us = transition_trigger_us;
     model.firmware_update_available = firmware_update_available;
     model.install_active = install_active;
-    for (uint32_t index = 0U; index < catalog.count && index < host_ui::kMaxHallApps; ++index) {
-        model.apps[index].app_id = catalog.apps[index].app_id.data();
-        model.apps[index].display_name = catalog.apps[index].display_name.data();
-        model.apps[index].cover = {.cache_key = HallCoverKey(catalog.apps[index]),
-                                   .reader_context = &catalog.apps[index],
-                                   .read_source = ReadHallCover};
+    uint32_t out_index = 0U;
+    for (uint32_t index = 0U; index < catalog.count && out_index < host_ui::kMaxHallApps; ++index) {
+        if (std::strcmp(catalog.apps[index].app_id.data(), "micropixel.bear") == 0) {
+            continue;
+        }
+        model.apps[out_index].app_id = catalog.apps[index].app_id.data();
+        model.apps[out_index].display_name = catalog.apps[index].display_name.data();
+        model.apps[out_index].cover = {.cache_key = HallCoverKey(catalog.apps[index]),
+                                       .reader_context = &catalog.apps[index],
+                                       .read_source = ReadHallCover};
         if (suspended_index.has_value() && *suspended_index == index) {
-            model.apps[index].running = true;
+            model.apps[out_index].running = true;
             if (suspended_snapshot != nullptr && suspended_snapshot->data != nullptr) {
-                model.apps[index].cover = *suspended_snapshot;
+                model.apps[out_index].cover = *suspended_snapshot;
             }
         }
+        ++out_index;
+    }
+    model.app_count = out_index;
+    if (out_index == 0U && model.status == host_ui::HallStatus::kReady) {
+        model.status = host_ui::HallStatus::kNoApps;
     }
     if (install_active) {
         host_ui::ApplyHallInstallation(model, install_activity->app_id.data(), install_activity->progress_percent);
@@ -1021,6 +1035,10 @@ bool RunStatusLayer(host_ui::SystemShell& shell, AppController* controller, devi
                 settings_changed = settings_changed || model.brightness_percent != brightness_percent;
                 model.brightness_percent = brightness_percent;
                 shell.ApplyBrightness(model.brightness_percent);
+                std::array<char, 32> toast{};
+                std::snprintf(toast.data(), toast.size(), "Brightness %u%%",
+                              static_cast<unsigned>(model.brightness_percent));
+                shell.ShowTransientToast(toast.data(), 2000U);
                 break;
             }
             case host_ui::SystemUiActionType::kSetVolume: {
@@ -1028,6 +1046,9 @@ bool RunStatusLayer(host_ui::SystemShell& shell, AppController* controller, devi
                 settings_changed = settings_changed || model.volume_percent != volume_percent;
                 model.volume_percent = volume_percent;
                 shell.ApplyVolume(model.volume_percent);
+                std::array<char, 32> toast{};
+                std::snprintf(toast.data(), toast.size(), "Volume %u%%", static_cast<unsigned>(model.volume_percent));
+                shell.ShowTransientToast(toast.data(), 2000U);
                 break;
             }
             case host_ui::SystemUiActionType::kTogglePerformanceOverlay:
@@ -2256,13 +2277,35 @@ class ActiveHost final {
           hall_status_(catalog_.count == 0U ? host_ui::HallStatus::kNoApps : host_ui::HallStatus::kReady) {
         std::snprintf(effective_locale_.data(), effective_locale_.size(), "%.*s",
                       static_cast<int>(effective_locale.size()), effective_locale.data());
+        bool bear_prefs_found = false;
+        const bool bear_prefs_ok = settings_store_.LoadBearPreferences(bear_prefs_, &bear_prefs_found);
+        if (!bear_prefs_ok || !bear_prefs_found) {
+            bear_prefs_ = host_ui::bear::DefaultBearPreferences();
+            const auto voice_prefs = devices_.voice().GetPreferences();
+            if (voice_prefs.has_value()) {
+                bear_prefs_.answer_gain_per_mille = std::min<uint16_t>(voice_prefs->response_gain_per_mille, 1000U);
+                if (voice_prefs->local_commands_enabled == 0U) {
+                    bear_prefs_.flags &= static_cast<uint8_t>(~host_ui::bear::kLocalCommands);
+                }
+            }
+            if (settings_store_.ready()) {
+                (void)settings_store_.SaveBearPreferences(bear_prefs_);
+            }
+        }
+        devices_.voice().BindUpdateSink(OnVoiceUpdate, this);
+        SyncVoicePreferencesFromBear();
+        host::voice::SetHostContinuousListeningEnabled(
+            host_ui::bear::BearPreferenceEnabled(bear_prefs_, host_ui::bear::kContinuousListening));
         UpdateControlCatalog(controls_, catalog_);
         controls_.UpdateAppLifecycle(nullptr, "not_running");
     }
 
     [[nodiscard]] bool Valid() const { return app_controller_.valid(); }
 
-    ~ActiveHost() { shell_.PauseHallCoverLoading(); }
+    ~ActiveHost() {
+        devices_.voice().UnbindUpdateSink(this);
+        shell_.PauseHallCoverLoading();
+    }
 
     [[nodiscard]] const runtime::InstalledAppCatalog& catalog() const { return catalog_; }
 
@@ -2283,6 +2326,11 @@ class ActiveHost final {
                 continue;
             }
             switch (state_) {
+                case State::kBearHome:
+                    if (!RunBearHome()) {
+                        return;
+                    }
+                    break;
                 case State::kHall:
                     if (!RunHall()) {
                         return;
@@ -2296,7 +2344,7 @@ class ActiveHost final {
     }
 
    private:
-    enum class State { kHall, kForeground };
+    enum class State { kBearHome, kHall, kForeground };
 
     [[nodiscard]] bool CanLaunch() const {
         const AppLifecycleState lifecycle = app_controller_.state();
@@ -2374,6 +2422,18 @@ class ActiveHost final {
         return std::nullopt;
     }
 
+    [[nodiscard]] uint32_t FindHallIndex(const char* app_id) const {
+        if (app_id == nullptr) {
+            return host_ui::kMaxHallApps;
+        }
+        for (uint32_t index = 0U; index < hall_model_.app_count; ++index) {
+            if (hall_model_.apps[index].app_id != nullptr && std::strcmp(hall_model_.apps[index].app_id, app_id) == 0) {
+                return index;
+            }
+        }
+        return host_ui::kMaxHallApps;
+    }
+
     [[nodiscard]] bool SyncHallInstallActivity() {
         control::InstallActivity current{};
         controls_.CopyInstallActivity(current);
@@ -2386,6 +2446,10 @@ class ActiveHost final {
                                        std::strcmp(current.app_id.data(), hall_install_activity_.app_id.data()) != 0;
         hall_install_activity_ = current;
         if (structural_change) {
+            if (state_ == State::kBearHome) {
+                shell_.LeaveBearHome();
+                state_ = State::kHall;
+            }
             return ShowCurrentHall();
         }
         if (!current.active) {
@@ -3021,6 +3085,528 @@ class ActiveHost final {
         hall_detail_ = detail;
     }
 
+    enum class VoiceHostContext : uint8_t { kBearHome, kHall, kForeground, kBearSettings };
+    enum class VoiceNavCommand : uint8_t { kNone, kGoHome, kExitApp };
+
+    static void OnVoiceUpdate(void* context, const device::VoiceUpdate& update) {
+        if (context == nullptr) {
+            return;
+        }
+        auto* self = static_cast<ActiveHost*>(context);
+        bool notify = false;
+        {
+            std::lock_guard lock(self->voice_mutex_);
+            if (update.event_id == MICROPIXEL_VOICE_EVENT_STATE_CHANGED) {
+                self->voice_state_ = static_cast<uint8_t>(update.payload.value);
+                self->voice_dirty_ = true;
+                notify = true;
+            } else if (update.event_id == MICROPIXEL_VOICE_EVENT_INPUT_LEVEL) {
+                self->voice_level_per_mille_ = static_cast<uint16_t>(std::min<uint32_t>(update.payload.value, 1000U));
+                self->voice_dirty_ = true;
+                notify = true;
+            } else if (update.event_id == MICROPIXEL_VOICE_EVENT_SESSION_ENDED) {
+                self->voice_dirty_ = true;
+                notify = true;
+            } else if (update.event_id == MICROPIXEL_VOICE_EVENT_LOCAL_COMMAND) {
+                self->voice_pending_command_ = static_cast<uint8_t>(update.payload.value);
+                self->voice_dirty_ = true;
+                notify = true;
+            }
+        }
+        if (notify) {
+            self->shell_.NotifyVoiceStateChanged();
+        }
+    }
+
+    void SyncVoicePreferencesFromBear() {
+        micropixel_voice_set_preferences_request_t req{};
+        req.size = sizeof(req);
+        req.mask = MICROPIXEL_VOICE_PREFERENCE_RESPONSE_GAIN | MICROPIXEL_VOICE_PREFERENCE_LOCAL_COMMANDS;
+        req.response_gain_per_mille = bear_prefs_.answer_gain_per_mille;
+        req.local_commands_enabled =
+            host_ui::bear::BearPreferenceEnabled(bear_prefs_, host_ui::bear::kLocalCommands) ? 1U : 0U;
+        (void)devices_.voice().SetPreferences(req);
+    }
+
+    void PlayBearCue(host_ui::bear::BearSoundCue cue) {
+        bear_sfx_.Play(cue, esp_timer_get_time(), bear_prefs_,
+                       [this](const micropixel_audio_tone_t& tone) { (void)devices_.audio().PlayTone(tone); });
+    }
+
+    void TickBearSfx() {
+        bear_sfx_.Tick(esp_timer_get_time(),
+                       [this](const micropixel_audio_tone_t& tone) { (void)devices_.audio().PlayTone(tone); });
+    }
+
+    [[nodiscard]] int64_t NextVoiceOrSfxDeadlineUs(int64_t base_deadline_us) const {
+        int64_t deadline = base_deadline_us;
+        const int64_t sfx_due = bear_sfx_.NextDueUs();
+        if (sfx_due > 0 && sfx_due < deadline) {
+            deadline = sfx_due;
+        }
+        if (voice_barge_in_pending_) {
+            const int64_t poll_due = esp_timer_get_time() + 40000LL;
+            if (poll_due < deadline) {
+                deadline = poll_due;
+            }
+        }
+        return deadline;
+    }
+
+    [[nodiscard]] bool StartBearVoiceSession(bool silent_on_busy = false) {
+        const auto info = devices_.voice().GetInfo();
+        if (!info.has_value()) {
+            if (!silent_on_busy) {
+                shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastVoiceUnavailable), 2000U);
+            }
+            return false;
+        }
+        const auto started = [&]() {
+            const host::voice::ScopedHostVoiceCall host_voice_scope;
+            return devices_.voice().StartSession();
+        }();
+        if (!started.has_value()) {
+            if (silent_on_busy && started.error().status == MICROPIXEL_STATUS_WOULD_BLOCK) {
+                return false;
+            }
+            if (!silent_on_busy) {
+                shell_.ShowTransientToast(info->configured == 0U
+                                              ? host_ui::UiText(host_strings::Id::kBearToastVoiceUnconfigured)
+                                              : host_ui::UiText(host_strings::Id::kBearToastVoiceOffline),
+                                          2000U);
+            }
+            return false;
+        }
+        PlayBearCue(host_ui::bear::BearSoundCue::kListen);
+        voice_manual_start_pending_ = true;
+        return true;
+    }
+
+    void InterruptBearVoice(bool re_listen) {
+        voice_barge_in_pending_ = re_listen;
+        voice_barge_in_deadline_us_ = re_listen ? (esp_timer_get_time() + 800000LL) : 0;
+        const host::voice::ScopedHostVoiceCall host_voice_scope;
+        (void)devices_.voice().CancelSession();
+    }
+
+    [[nodiscard]] VoiceNavCommand DrainVoiceUpdates(VoiceHostContext ctx) {
+        bool dirty = false;
+        uint8_t pending_cmd = 0U;
+        {
+            std::lock_guard lock(voice_mutex_);
+            dirty = voice_dirty_;
+            voice_dirty_ = false;
+            pending_cmd = voice_pending_command_;
+            voice_pending_command_ = 0U;
+        }
+
+        VoiceNavCommand nav = VoiceNavCommand::kNone;
+        const int64_t now_us = esp_timer_get_time();
+
+        if (dirty || voice_barge_in_pending_) {
+            const auto state_res = devices_.voice().GetState();
+            if (state_res.has_value()) {
+                const auto& st = *state_res;
+                const bool follow_up_window = st.state == MICROPIXEL_VOICE_STATE_LISTENING && st.session_id == 0U;
+                if (follow_up_window &&
+                    !host_ui::bear::BearPreferenceEnabled(bear_prefs_, host_ui::bear::kContinuousListening)) {
+                    const host::voice::ScopedHostVoiceCall host_voice_scope;
+                    (void)devices_.voice().CancelSession();
+                } else {
+                    const bool was_active = bear_voice_.active;
+                    if (st.state == MICROPIXEL_VOICE_STATE_WOKEN || st.state == MICROPIXEL_VOICE_STATE_LISTENING ||
+                        st.state == MICROPIXEL_VOICE_STATE_THINKING) {
+                        bear_voice_ = {.active = true,
+                                       .idle = false,
+                                       .listening = true,
+                                       .speaking = false,
+                                       .level_per_mille = st.input_level_per_mille};
+                        bear_mood_ = host_ui::bear::BearMood::kListening;
+                        voice_manual_start_pending_ = false;
+                    } else if (st.state == MICROPIXEL_VOICE_STATE_SPEAKING) {
+                        bear_voice_ = {.active = true,
+                                       .idle = false,
+                                       .listening = false,
+                                       .speaking = true,
+                                       .level_per_mille = std::max<uint16_t>(st.input_level_per_mille, 550U)};
+                        bear_mood_ = host_ui::bear::BearMood::kExcited;
+                        voice_manual_start_pending_ = false;
+                    } else {
+                        if (st.state == MICROPIXEL_VOICE_STATE_OFFLINE && voice_manual_start_pending_ &&
+                            ctx != VoiceHostContext::kBearSettings) {
+                            voice_manual_start_pending_ = false;
+                            shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastVoiceOffline), 2000U);
+                        }
+                        bear_voice_ = {.active = false, .idle = true};
+                        if (was_active && pending_cmd == 0U) {
+                            bear_mood_ = host_ui::bear::BearMood::kIdle;
+                        }
+                    }
+
+                    if (voice_barge_in_pending_) {
+                        if (st.state == MICROPIXEL_VOICE_STATE_IDLE) {
+                            if (StartBearVoiceSession(true) || now_us >= voice_barge_in_deadline_us_) {
+                                voice_barge_in_pending_ = false;
+                            }
+                        } else if (now_us >= voice_barge_in_deadline_us_) {
+                            voice_barge_in_pending_ = false;
+                        }
+                    }
+
+                    if (ctx == VoiceHostContext::kBearHome) {
+                        shell_.UpdateBearHome(BuildBearHomeModel());
+                    } else if (ctx == VoiceHostContext::kHall || ctx == VoiceHostContext::kForeground) {
+                        const float level_norm = static_cast<float>(bear_voice_.level_per_mille) / 1000.0F;
+                        shell_.UpdateBearCapsule(bear_mood_, bear_voice_.active ? level_norm : 0.0F);
+                    }
+                }
+            }
+        }
+
+        if (pending_cmd != 0U) {
+            std::array<char, 40> toast{};
+            switch (pending_cmd) {
+                case MICROPIXEL_VOICE_LOCAL_COMMAND_SLEEP:
+                    bear_mood_ = host_ui::bear::BearMood::kSleeping;
+                    if (ctx == VoiceHostContext::kBearHome) {
+                        shell_.UpdateBearHome(BuildBearHomeModel());
+                    } else if (ctx == VoiceHostContext::kHall || ctx == VoiceHostContext::kForeground) {
+                        shell_.UpdateBearCapsule(bear_mood_, 0.0F);
+                    }
+                    PlayBearCue(host_ui::bear::BearSoundCue::kSleep);
+                    shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastSleep), 2000U);
+                    break;
+                case MICROPIXEL_VOICE_LOCAL_COMMAND_WAKE:
+                    bear_mood_ = host_ui::bear::BearMood::kWaking;
+                    if (ctx == VoiceHostContext::kBearHome) {
+                        shell_.UpdateBearHome(BuildBearHomeModel());
+                    } else if (ctx == VoiceHostContext::kHall || ctx == VoiceHostContext::kForeground) {
+                        shell_.UpdateBearCapsule(bear_mood_, 0.0F);
+                    }
+                    PlayBearCue(host_ui::bear::BearSoundCue::kWake);
+                    shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastWake), 2000U);
+                    break;
+                case MICROPIXEL_VOICE_LOCAL_COMMAND_VOLUME_UP:
+                case MICROPIXEL_VOICE_LOCAL_COMMAND_VOLUME_DOWN: {
+                    const int delta = pending_cmd == MICROPIXEL_VOICE_LOCAL_COMMAND_VOLUME_UP ? 15 : -15;
+                    status_model_.volume_percent = static_cast<uint8_t>(
+                        std::clamp(static_cast<int>(status_model_.volume_percent) + delta, 0, 100));
+                    shell_.ApplyVolume(status_model_.volume_percent);
+                    if (settings_store_.ready()) {
+                        (void)settings_store_.Save(status_model_);
+                    }
+                    std::snprintf(toast.data(), toast.size(), host_ui::UiText(host_strings::Id::kBearToastVolumePct),
+                                  static_cast<unsigned>(status_model_.volume_percent));
+                    shell_.ShowTransientToast(toast.data(), 2000U);
+                    break;
+                }
+                case host::voice::kHostLocalCommandBrightnessUp:
+                case host::voice::kHostLocalCommandBrightnessDown: {
+                    const int delta = pending_cmd == host::voice::kHostLocalCommandBrightnessUp ? 15 : -15;
+                    status_model_.brightness_percent = static_cast<uint8_t>(
+                        std::clamp(static_cast<int>(status_model_.brightness_percent) + delta, 10, 100));
+                    shell_.ApplyBrightness(status_model_.brightness_percent);
+                    if (settings_store_.ready()) {
+                        (void)settings_store_.Save(status_model_);
+                    }
+                    std::snprintf(toast.data(), toast.size(),
+                                  host_ui::UiText(host_strings::Id::kBearToastBrightnessPct),
+                                  static_cast<unsigned>(status_model_.brightness_percent));
+                    shell_.ShowTransientToast(toast.data(), 2000U);
+                    break;
+                }
+                case host::voice::kHostLocalCommandGoHome:
+                    shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastReturnedHome), 2000U);
+                    nav = VoiceNavCommand::kGoHome;
+                    break;
+                case host::voice::kHostLocalCommandExitApp:
+                    if (ctx == VoiceHostContext::kForeground) {
+                        shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastExitingApp), 2000U);
+                        nav = VoiceNavCommand::kExitApp;
+                    } else {
+                        shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastNoRunningApp), 2000U);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        return nav;
+    }
+
+    [[nodiscard]] host_ui::BearHomeModel BuildBearHomeModel() {
+        const device::BatterySnapshot battery = battery_.Snapshot();
+        const host_ui::HallStatusBarModel bar = MakeHallStatusBarModel(network_, battery);
+        host_ui::BearHomeModel model{};
+        model.mood = bear_mood_;
+        model.preferences = bear_prefs_;
+        model.voice = bear_voice_;
+        model.voice_ready = devices_.voice().GetInfo().has_value();
+        model.wifi_connected = bar.wifi.connected;
+        model.charging = battery.charging;
+        model.battery_percent = battery.percent;
+        std::snprintf(model.clock_text.data(), model.clock_text.size(), "%s", bar.time_text.data());
+        return model;
+    }
+
+    [[nodiscard]] host_ui::BearSettingsModel BuildBearSettingsModel(host_ui::bear::BearSettingsPage active_page) {
+        host_ui::BearSettingsModel model{};
+        model.preferences = bear_prefs_;
+        model.active_page = active_page;
+        model.mood = bear_mood_;
+        const auto voice_info = devices_.voice().GetInfo();
+        model.voice_ready = voice_info.has_value();
+        model.wifi_connected = wifi_.Snapshot().connected;
+        if (const esp_app_desc_t* desc = esp_app_get_description(); desc != nullptr) {
+            std::snprintf(model.firmware_version.data(), model.firmware_version.size(), "%s", desc->version);
+        }
+        return model;
+    }
+
+    void RunBearSettings(RemoteCommandPump& command_pump) {
+        ESP_LOGI(kTag, "Entering Bear Settings");
+        auto active_page = host_ui::bear::BearSettingsPage::kOverview;
+        if (!shell_.ShowBearSettings(BuildBearSettingsModel(active_page))) {
+            ESP_LOGW(kTag, "ShowBearSettings failed");
+            RecordHostFailure(static_cast<uint32_t>(host_ui::SystemUiError::kRenderFailed));
+            return;
+        }
+        for (;;) {
+            TickBearSfx();
+            const auto action = shell_.PollAction(RemoteAwareTimeout(pdMS_TO_TICKS(250U), &command_pump));
+            if (shell_.PowerTransitionRequested() || command_pump.unwind_requested) {
+                shell_.LeaveBearSettings();
+                return;
+            }
+            if (ProcessRemoteCommands()) {
+                shell_.LeaveBearSettings();
+                command_pump.unwind_requested = true;
+                return;
+            }
+            if (!action.has_value()) {
+                continue;
+            }
+            switch (action->type) {
+                case host_ui::SystemUiActionType::kVoiceStateChanged:
+                    (void)DrainVoiceUpdates(VoiceHostContext::kBearSettings);
+                    break;
+                case host_ui::SystemUiActionType::kCloseBearSettings:
+                case host_ui::SystemUiActionType::kSuspendToHall:
+                    shell_.LeaveBearSettings();
+                    return;
+                case host_ui::SystemUiActionType::kSelectBearSettingsPage: {
+                    const uint32_t max_page = static_cast<uint32_t>(host_ui::bear::BearSettingsPage::kAbout);
+                    active_page = static_cast<host_ui::bear::BearSettingsPage>(std::min(action->value, max_page));
+                    shell_.UpdateBearSettings(BuildBearSettingsModel(active_page));
+                    break;
+                }
+                case host_ui::SystemUiActionType::kToggleBearPrefFlag: {
+                    const auto flag = static_cast<host_ui::bear::BearPreferenceFlag>(action->value);
+                    if ((flag & host_ui::bear::kKnownPreferenceFlags) != 0U) {
+                        host_ui::bear::ToggleBearPreferenceFlag(&bear_prefs_, flag);
+                        (void)settings_store_.SaveBearPreferences(bear_prefs_);
+                        if (flag == host_ui::bear::kLocalCommands) {
+                            SyncVoicePreferencesFromBear();
+                        } else if (flag == host_ui::bear::kContinuousListening) {
+                            host::voice::SetHostContinuousListeningEnabled(
+                                host_ui::bear::BearPreferenceEnabled(bear_prefs_, host_ui::bear::kContinuousListening));
+                        }
+                        shell_.UpdateBearSettings(BuildBearSettingsModel(active_page));
+                        shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastSaved), 2000U);
+                    }
+                    break;
+                }
+                case host_ui::SystemUiActionType::kCycleBearIdleTimeout:
+                    bear_prefs_.idle_timeout_seconds =
+                        host_ui::bear::CycleIdleTimeoutSeconds(bear_prefs_.idle_timeout_seconds);
+                    (void)settings_store_.SaveBearPreferences(bear_prefs_);
+                    shell_.UpdateBearSettings(BuildBearSettingsModel(active_page));
+                    shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastSaved), 2000U);
+                    break;
+                case host_ui::SystemUiActionType::kCycleBearAnimPercent:
+                    bear_prefs_.animation_percent = host_ui::bear::CycleAnimationPercent(bear_prefs_.animation_percent);
+                    (void)settings_store_.SaveBearPreferences(bear_prefs_);
+                    shell_.UpdateBearSettings(BuildBearSettingsModel(active_page));
+                    shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastSaved), 2000U);
+                    break;
+                case host_ui::SystemUiActionType::kCycleBearAnswerGain:
+                    bear_prefs_.answer_gain_per_mille =
+                        host_ui::bear::CycleAnswerGainPerMille(bear_prefs_.answer_gain_per_mille);
+                    (void)settings_store_.SaveBearPreferences(bear_prefs_);
+                    SyncVoicePreferencesFromBear();
+                    shell_.UpdateBearSettings(BuildBearSettingsModel(active_page));
+                    shell_.ShowTransientToast(host_ui::UiText(host_strings::Id::kBearToastSaved), 2000U);
+                    break;
+                case host_ui::SystemUiActionType::kClearBearContext: {
+                    const auto cleared = devices_.voice().ClearContext();
+                    shell_.ShowTransientToast(
+                        cleared.has_value() ? host_ui::UiText(host_strings::Id::kBearToastContextCleared)
+                                            : host_ui::UiText(host_strings::Id::kBearToastContextBusy),
+                        2000U);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+    }
+
+    [[nodiscard]] bool RunBearHome() {
+        if (shell_.PowerTransitionRequested()) {
+            return true;
+        }
+        if (ReadFirmwareUpdate(remote_control_).in_progress) {
+            if (!RunFirmwareUpdate(shell_, remote_control_, nullptr)) {
+                return false;
+            }
+        }
+        if (shell_.PowerTransitionRequested()) {
+            return true;
+        }
+        if (!shell_.ShowBearHome(BuildBearHomeModel())) {
+            ESP_LOGW(kTag, "Bear Home UI unavailable; falling back to App Hall");
+            state_ = State::kHall;
+            return true;
+        }
+        if (!bear_ready_logged_) {
+            ESP_LOGI(kTag, "System Shell ready: Bear Home active");
+            bear_ready_logged_ = true;
+        }
+
+        RemoteCommandPump command_pump{
+            .poll = [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(); },
+            .poll_modal =
+                [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(true); },
+            .requires_periodic_poll =
+                [](void* context) { return static_cast<ActiveHost*>(context)->RemoteInputSequence().active; },
+            .check_store =
+                [](void* context) { static_cast<ActiveHost*>(context)->remote_control_.RequestStoreCheck(); },
+            .has_app_updates = [](void* context) { return static_cast<ActiveHost*>(context)->HasAppUpdates(); },
+            .store_check_state =
+                [](void* context) { return static_cast<ActiveHost*>(context)->controls_.StoreCheckState(); },
+            .store_update_request_state =
+                [](void* context) { return static_cast<ActiveHost*>(context)->controls_.StoreUpdateRequestState(); },
+            .fill_store =
+                [](void* context, host_ui::AppManagementModel& model) {
+                    auto& host = *static_cast<ActiveHost*>(context);
+                    for (uint32_t i = 0; i < model.app_count; ++i) {
+                        const auto update = host.controls_.FindStoreUpdate(model.apps[i].app_id);
+                        model.apps[i].update_version = {};
+                        model.apps[i].update_state = {};
+                        if (i < host.catalog_.count && update.baseline_sha256 == host.catalog_.apps[i].sha256) {
+                            model.apps[i].update_version = update.version;
+                            model.apps[i].update_state = update.state;
+                        }
+                    }
+                },
+            .update_store_app =
+                [](void* context, const char* app_id) {
+                    static_cast<ActiveHost*>(context)->remote_control_.RequestStoreAppUpdate(app_id);
+                },
+            .context = this,
+        };
+
+        (void)DrainVoiceUpdates(VoiceHostContext::kBearHome);
+        int64_t next_status_sample_us = esp_timer_get_time() + kHallStatusSamplePeriodUs;
+        for (;;) {
+            TickBearSfx();
+            if (voice_barge_in_pending_) {
+                (void)DrainVoiceUpdates(VoiceHostContext::kBearHome);
+            }
+            const TickType_t timeout = DeadlineWaitTimeout(NextVoiceOrSfxDeadlineUs(next_status_sample_us));
+            const auto pending_action = shell_.PollAction(RemoteAwareTimeout(timeout, &command_pump));
+            TickBearSfx();
+            if (shell_.PowerTransitionRequested()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
+                return true;
+            }
+            if (ProcessRemoteCommands()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
+                return true;
+            }
+            if (!SyncHallInstallActivity()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
+                return false;
+            }
+            if (state_ != State::kBearHome) {
+                return true;
+            }
+            const int64_t now_us = esp_timer_get_time();
+            if (now_us >= next_status_sample_us) {
+                RefreshNetworkStatus(status_model_, wifi_, cellular_);
+                shell_.UpdateBearHome(BuildBearHomeModel());
+                next_status_sample_us = now_us + kHallStatusSamplePeriodUs;
+            }
+            if (ReadFirmwareUpdate(remote_control_).in_progress) {
+                return true;
+            }
+            if (!pending_action.has_value()) {
+                continue;
+            }
+            const host_ui::SystemUiAction& action = *pending_action;
+            if (action.type == host_ui::SystemUiActionType::kVoiceStateChanged) {
+                (void)DrainVoiceUpdates(VoiceHostContext::kBearHome);
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kBearTap) {
+                PlayBearCue(static_cast<host_ui::bear::BearSoundCue>(action.value));
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kStartBearVoice) {
+                (void)StartBearVoiceSession();
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kInterruptBearVoice) {
+                InterruptBearVoice(action.value != 0U);
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kOpenHallFromBear ||
+                action.type == host_ui::SystemUiActionType::kSuspendToHall) {
+                shell_.LeaveBearHome();
+                state_ = State::kHall;
+                return true;
+            }
+            if (action.type == host_ui::SystemUiActionType::kOpenBearSettings) {
+                shell_.LeaveBearHome();
+                RunBearSettings(command_pump);
+                if (command_pump.unwind_requested || shell_.PowerTransitionRequested()) {
+                    return true;
+                }
+                if (!shell_.ShowBearHome(BuildBearHomeModel())) {
+                    state_ = State::kHall;
+                    return true;
+                }
+                (void)DrainVoiceUpdates(VoiceHostContext::kBearHome);
+                next_status_sample_us = esp_timer_get_time() + kHallStatusSamplePeriodUs;
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kOpenStatusLayer) {
+                if (!RunStatusLayer(shell_, nullptr, battery_, wifi_, cellular_, status_model_, catalog_,
+                                    settings_store_, &command_pump, remote_control_, action.timestamp_us)) {
+                    RecordHostFailure(static_cast<uint32_t>(host_ui::SystemUiError::kRenderFailed));
+                }
+                if (command_pump.unwind_requested) {
+                    return true;
+                }
+                if (!shell_.ShowBearHome(BuildBearHomeModel())) {
+                    state_ = State::kHall;
+                    return true;
+                }
+                (void)DrainVoiceUpdates(VoiceHostContext::kBearHome);
+                next_status_sample_us = esp_timer_get_time() + kHallStatusSamplePeriodUs;
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kNetworkStateChanged ||
+                action.type == host_ui::SystemUiActionType::kBatteryStateChanged ||
+                action.type == host_ui::SystemUiActionType::kTimeStateChanged) {
+                RefreshNetworkStatus(status_model_, wifi_, cellular_);
+                shell_.UpdateBearHome(BuildBearHomeModel());
+                next_status_sample_us = esp_timer_get_time() + kHallStatusSamplePeriodUs;
+                continue;
+            }
+        }
+    }
+
     [[nodiscard]] bool RunHall() {
         if (shell_.PowerTransitionRequested()) {
             return true;
@@ -3036,6 +3622,8 @@ class ActiveHost final {
         if (!ShowCurrentHall()) {
             return false;
         }
+        shell_.SetBearCapsuleVisible(true, bear_mood_);
+        (void)DrainVoiceUpdates(VoiceHostContext::kHall);
 
         RemoteCommandPump command_pump{
             .poll = [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(); },
@@ -3080,16 +3668,29 @@ class ActiveHost final {
         int64_t next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
         int64_t next_hall_status_sample_us = esp_timer_get_time() + kHallStatusSamplePeriodUs;
         for (;;) {
-            const TickType_t timeout = DeadlineWaitTimeout(
-                status_model_.performance_overlay_enabled ? next_performance_sample_us : next_hall_status_sample_us);
+            TickBearSfx();
+            if (voice_barge_in_pending_) {
+                if (DrainVoiceUpdates(VoiceHostContext::kHall) == VoiceNavCommand::kGoHome) {
+                    shell_.SetBearCapsuleVisible(false, bear_mood_);
+                    shell_.LeaveHall();
+                    state_ = State::kBearHome;
+                    return true;
+                }
+            }
+            const TickType_t timeout = DeadlineWaitTimeout(NextVoiceOrSfxDeadlineUs(
+                status_model_.performance_overlay_enabled ? next_performance_sample_us : next_hall_status_sample_us));
             const auto pending_action = shell_.PollAction(RemoteAwareTimeout(timeout, &command_pump));
+            TickBearSfx();
             if (shell_.PowerTransitionRequested()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 return true;
             }
             if (ProcessRemoteCommands()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 return true;
             }
             if (!SyncHallInstallActivity()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 return false;
             }
             const int64_t now_us = esp_timer_get_time();
@@ -3103,6 +3704,7 @@ class ActiveHost final {
             }
             const auto update = ReadFirmwareUpdate(remote_control_);
             if (update.in_progress || update.available != hall_firmware_update_available_) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 return true;
             }
             if (!pending_action.has_value()) {
@@ -3110,6 +3712,31 @@ class ActiveHost final {
             }
 
             host_ui::SystemUiAction action = *pending_action;
+            if (action.type == host_ui::SystemUiActionType::kVoiceStateChanged) {
+                if (DrainVoiceUpdates(VoiceHostContext::kHall) == VoiceNavCommand::kGoHome) {
+                    shell_.SetBearCapsuleVisible(false, bear_mood_);
+                    shell_.LeaveHall();
+                    state_ = State::kBearHome;
+                    return true;
+                }
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kBearCapsuleHold) {
+                if (bear_voice_.speaking) {
+                    InterruptBearVoice(true);
+                } else if (bear_voice_.listening) {
+                    InterruptBearVoice(false);
+                } else {
+                    (void)StartBearVoiceSession();
+                }
+                continue;
+            }
+            if (action.type == host_ui::SystemUiActionType::kReturnToBearHome) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
+                shell_.LeaveHall();
+                state_ = State::kBearHome;
+                return true;
+            }
             if (action.type == host_ui::SystemUiActionType::kLaunchApp ||
                 action.type == host_ui::SystemUiActionType::kStopApp ||
                 action.type == host_ui::SystemUiActionType::kOpenAppActions) {
@@ -3155,12 +3782,14 @@ class ActiveHost final {
             }
             if (action.type == host_ui::SystemUiActionType::kLaunchApp && action.app_index < catalog_.count &&
                 CanLaunch()) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 ActivateSelectedApp(action.app_index);
                 return true;
             }
             if (action.type == host_ui::SystemUiActionType::kStopApp && suspended_index_.has_value() &&
                 action.app_index == *suspended_index_) {
                 if (!StopSuspendedApp()) {
+                    shell_.SetBearCapsuleVisible(false, bear_mood_);
                     return false;
                 }
                 cpu_sampler.Reset();
@@ -3169,6 +3798,7 @@ class ActiveHost final {
                 continue;
             }
             if (action.type == host_ui::SystemUiActionType::kOpenStatusLayer) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 if (!RunStatusLayer(shell_, nullptr, battery_, wifi_, cellular_, status_model_, catalog_,
                                     settings_store_, &command_pump, remote_control_, action.timestamp_us)) {
                     RecordHostFailure(static_cast<uint32_t>(host_ui::SystemUiError::kRenderFailed));
@@ -3179,12 +3809,15 @@ class ActiveHost final {
                 if (!ShowCurrentHall()) {
                     return false;
                 }
+                shell_.SetBearCapsuleVisible(true, bear_mood_);
+                (void)DrainVoiceUpdates(VoiceHostContext::kHall);
                 cpu_sampler.Reset();
                 (void)cpu_sampler.Sample();
                 next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
                 continue;
             }
             if (action.type == host_ui::SystemUiActionType::kOpenWifiSettings) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 if (!RunWifiSettings(shell_, wifi_, cellular_, status_model_, &command_pump)) {
                     RecordHostFailure(static_cast<uint32_t>(host_ui::SystemUiError::kRenderFailed));
                 }
@@ -3194,6 +3827,8 @@ class ActiveHost final {
                 if (!ShowCurrentHall()) {
                     return false;
                 }
+                shell_.SetBearCapsuleVisible(true, bear_mood_);
+                (void)DrainVoiceUpdates(VoiceHostContext::kHall);
                 cpu_sampler.Reset();
                 (void)cpu_sampler.Sample();
                 next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
@@ -3201,6 +3836,7 @@ class ActiveHost final {
             }
             if (action.type == host_ui::SystemUiActionType::kOpenSystemMenu ||
                 (action.type == host_ui::SystemUiActionType::kOpenAppActions && action.app_index < catalog_.count)) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 std::optional<uint32_t> launch_request;
                 const AppManagementUninstallHandler uninstall_handler{
                     .uninstall =
@@ -3236,7 +3872,10 @@ class ActiveHost final {
                 if (!ShowCurrentHall()) {
                     return false;
                 }
+                shell_.SetBearCapsuleVisible(true, bear_mood_);
+                (void)DrainVoiceUpdates(VoiceHostContext::kHall);
                 if (launch_request.has_value() && *launch_request < catalog_.count && CanLaunch()) {
+                    shell_.SetBearCapsuleVisible(false, bear_mood_);
                     ActivateSelectedApp(*launch_request);
                     return true;
                 }
@@ -3246,6 +3885,7 @@ class ActiveHost final {
                 continue;
             }
             if (action.type == host_ui::SystemUiActionType::kOpenFirmwareUpdate) {
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 if (!RunFirmwareUpdate(shell_, remote_control_, &command_pump)) {
                     RecordHostFailure(static_cast<uint32_t>(host_ui::SystemUiError::kRenderFailed));
                 }
@@ -3255,6 +3895,8 @@ class ActiveHost final {
                 if (!ShowCurrentHall()) {
                     return false;
                 }
+                shell_.SetBearCapsuleVisible(true, bear_mood_);
+                (void)DrainVoiceUpdates(VoiceHostContext::kHall);
                 cpu_sampler.Reset();
                 (void)cpu_sampler.Sample();
                 next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
@@ -3287,6 +3929,8 @@ class ActiveHost final {
         if (!ShowCurrentHall()) {
             return false;
         }
+        shell_.SetBearCapsuleVisible(true, bear_mood_);
+        (void)DrainVoiceUpdates(VoiceHostContext::kHall);
         micropixel_check_heap("before Guest snapshot release");
         shell_.ReleaseGuestSnapshot();
         micropixel_check_heap("after Guest snapshot release");
@@ -3303,12 +3947,23 @@ class ActiveHost final {
         if (requested_launch_arguments != nullptr) {
             launch_arguments = *requested_launch_arguments;
         }
+        const bool from_bear_home = (state_ == State::kBearHome);
         bool resumed_existing = false;
         if (suspended_index_.has_value()) {
             const uint32_t previous_suspended_index = *suspended_index_;
             const bool selected_suspended_app = *suspended_index_ == selected_index && launch_arguments.count == 0U;
             bool guest_view_restored = true;
-            if (selected_suspended_app) {
+            if (from_bear_home) {
+                shell_.LeaveBearHome();
+                if (selected_suspended_app) {
+                    auto restore_result = shell_.RestoreGuestView();
+                    if (!restore_result) {
+                        ESP_LOGE(kTag, "failed to restore retained Guest view from Bear Home: error=%u",
+                                 static_cast<unsigned>(restore_result.error()));
+                        guest_view_restored = false;
+                    }
+                }
+            } else if (selected_suspended_app) {
                 auto restore_result = shell_.RestoreGuestView();
                 if (!restore_result) {
                     ESP_LOGE(kTag, "failed to restore retained Guest view: error=%u",
@@ -3320,7 +3975,7 @@ class ActiveHost final {
                 }
             } else {
                 micropixel_check_heap("before Hall launch cover retention");
-                shell_.PrepareAppLaunch(selected_index);
+                shell_.PrepareAppLaunch(FindHallIndex(catalog_.apps[selected_index].app_id.data()));
                 micropixel_check_heap("after Hall launch cover retention");
                 micropixel_check_heap("before leave Hall");
                 shell_.LeaveHall();
@@ -3366,9 +4021,11 @@ class ActiveHost final {
                 controls_.UpdateAppLifecycle(nullptr, "not_running");
                 micropixel_log_heap_state("host after suspended App stop");
             }
+        } else if (from_bear_home) {
+            shell_.LeaveBearHome();
         } else {
             micropixel_check_heap("before Hall launch cover retention");
-            shell_.PrepareAppLaunch(selected_index);
+            shell_.PrepareAppLaunch(FindHallIndex(catalog_.apps[selected_index].app_id.data()));
             micropixel_check_heap("after Hall launch cover retention");
             micropixel_check_heap("before leave Hall");
             shell_.LeaveHall();
@@ -3391,6 +4048,9 @@ class ActiveHost final {
                          static_cast<unsigned>(start_result.error()));
                 RecordHostFailure(static_cast<uint32_t>(start_result.error()));
                 controls_.UpdateAppLifecycle(nullptr, "not_running");
+                if (from_bear_home) {
+                    (void)shell_.ShowBearHome(BuildBearHomeModel());
+                }
                 return AppControllerErrorText(start_result.error());
             }
         }
@@ -3407,6 +4067,11 @@ class ActiveHost final {
         int64_t next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
         shell_.UpdatePerformanceOverlay(status_model_.performance_overlay_enabled, host_ui::CpuUsageSample{});
         shell_.WatchGuestActions();
+        shell_.SetBearCapsuleVisible(true, bear_mood_);
+        (void)DrainVoiceUpdates(VoiceHostContext::kForeground);
+        if (foreground_index_ < catalog_.count && catalog_.apps[foreground_index_].display_name[0] != '\0') {
+            shell_.ShowTransientToast(catalog_.apps[foreground_index_].display_name.data(), 2000U);
+        }
 
         for (;;) {
             if (shell_.PowerTransitionRequested()) {
@@ -3428,7 +4093,7 @@ class ActiveHost final {
             }
             if (ReadFirmwareUpdate(remote_control_).in_progress) {
                 if (app_controller_.state() == AppLifecycleState::kForeground) {
-                    SuspendToHall(0U);
+                    (void)SuspendToHall(0U);
                 }
                 return;
             }
@@ -3476,11 +4141,48 @@ class ActiveHost final {
                 next_performance_sample_us = now_us + kPerformanceSamplePeriodUs;
             }
 
+            TickBearSfx();
+            if (voice_barge_in_pending_) {
+                const VoiceNavCommand nav = DrainVoiceUpdates(VoiceHostContext::kForeground);
+                if (nav == VoiceNavCommand::kGoHome && app_controller_.state() == AppLifecycleState::kForeground) {
+                    if (SuspendToHall(static_cast<uint64_t>(esp_timer_get_time()))) {
+                        state_ = State::kBearHome;
+                        return;
+                    }
+                } else if (nav == VoiceNavCommand::kExitApp &&
+                           app_controller_.state() == AppLifecycleState::kForeground) {
+                    (void)app_controller_.RequestStop();
+                }
+            }
+
             const auto action = shell_.PollAction(0U);
             if (shell_.PowerTransitionRequested()) {
                 return;
             }
             if (!action.has_value()) {
+                continue;
+            }
+            if (action->type == host_ui::SystemUiActionType::kVoiceStateChanged) {
+                const VoiceNavCommand nav = DrainVoiceUpdates(VoiceHostContext::kForeground);
+                if (nav == VoiceNavCommand::kGoHome && app_controller_.state() == AppLifecycleState::kForeground) {
+                    if (SuspendToHall(action->timestamp_us)) {
+                        state_ = State::kBearHome;
+                        return;
+                    }
+                } else if (nav == VoiceNavCommand::kExitApp &&
+                           app_controller_.state() == AppLifecycleState::kForeground) {
+                    (void)app_controller_.RequestStop();
+                }
+                continue;
+            }
+            if (action->type == host_ui::SystemUiActionType::kBearCapsuleHold) {
+                if (bear_voice_.speaking) {
+                    InterruptBearVoice(true);
+                } else if (bear_voice_.listening) {
+                    InterruptBearVoice(false);
+                } else {
+                    (void)StartBearVoiceSession();
+                }
                 continue;
             }
             if (action->type == host_ui::SystemUiActionType::kNetworkStateChanged) {
@@ -3491,12 +4193,22 @@ class ActiveHost final {
                 continue;
             }
             if (action->type == host_ui::SystemUiActionType::kOpenStatusLayer) {
-                OpenForegroundStatusLayer(action->timestamp_us, cpu_sampler, next_performance_sample_us);
+                if (OpenForegroundStatusLayer(action->timestamp_us, cpu_sampler, next_performance_sample_us)) {
+                    return;
+                }
+                continue;
+            }
+            if (action->type == host_ui::SystemUiActionType::kReturnToBearHome &&
+                app_controller_.state() == AppLifecycleState::kForeground) {
+                if (SuspendToHall(action->timestamp_us)) {
+                    state_ = State::kBearHome;
+                    return;
+                }
                 continue;
             }
             if (action->type == host_ui::SystemUiActionType::kSuspendToHall &&
                 app_controller_.state() == AppLifecycleState::kForeground) {
-                SuspendToHall(action->timestamp_us);
+                (void)SuspendToHall(action->timestamp_us);
                 return;
             }
             if (action->type == host_ui::SystemUiActionType::kOpenSystemMenu &&
@@ -3514,14 +4226,15 @@ class ActiveHost final {
         }
     }
 
-    void OpenForegroundStatusLayer(uint64_t trigger_timestamp_us, CpuUsageSampler& cpu_sampler,
-                                   int64_t& next_performance_sample_us) {
+    [[nodiscard]] bool OpenForegroundStatusLayer(uint64_t trigger_timestamp_us, CpuUsageSampler& cpu_sampler,
+                                                 int64_t& next_performance_sample_us) {
         if (app_controller_.state() != AppLifecycleState::kForeground) {
             ESP_LOGW(kTag, "ignored status-layer gesture in lifecycle state=%u",
                      static_cast<unsigned>(app_controller_.state()));
-            return;
+            return false;
         }
         controls_.UpdateAppLifecycle(catalog_.apps[foreground_index_].app_id.data(), "suspending");
+        shell_.SetBearCapsuleVisible(false, bear_mood_);
         RemoteCommandPump command_pump{
             .poll = [](void* context) { return static_cast<ActiveHost*>(context)->ProcessRemoteCommandsInSystemUi(); },
             .poll_modal =
@@ -3560,9 +4273,21 @@ class ActiveHost final {
         }
         controls_.UpdateAppLifecycle(catalog_.apps[foreground_index_].app_id.data(),
                                      RemoteLifecycleText(app_controller_.state()));
+        if (app_controller_.state() == AppLifecycleState::kForeground) {
+            shell_.SetBearCapsuleVisible(true, bear_mood_);
+            const VoiceNavCommand nav = DrainVoiceUpdates(VoiceHostContext::kForeground);
+            if (nav == VoiceNavCommand::kGoHome && SuspendToHall(static_cast<uint64_t>(esp_timer_get_time()))) {
+                state_ = State::kBearHome;
+                return true;
+            }
+            if (nav == VoiceNavCommand::kExitApp) {
+                (void)app_controller_.RequestStop();
+            }
+        }
         cpu_sampler.Reset();
         (void)cpu_sampler.Sample();
         next_performance_sample_us = esp_timer_get_time() + kPerformanceSamplePeriodUs;
+        return false;
     }
 
     void RunShutdown() {
@@ -3645,6 +4370,7 @@ class ActiveHost final {
             const AppLifecycleState lifecycle = app_controller_.state();
             if (lifecycle == AppLifecycleState::kForeground) {
                 controls_.UpdateAppLifecycle(catalog_.apps[foreground_index_].app_id.data(), "suspending");
+                shell_.SetBearCapsuleVisible(false, bear_mood_);
                 const auto suspend_result = app_controller_.Suspend(kPowerSuspendTimeout);
                 if (suspend_result) {
                     resume_foreground = true;
@@ -3737,7 +4463,7 @@ class ActiveHost final {
         shell_.NotifyPowerCycleCompleted();
     }
 
-    void SuspendToHall(uint64_t trigger_timestamp_us) {
+    [[nodiscard]] bool SuspendToHall(uint64_t trigger_timestamp_us) {
         const int64_t suspend_started_us = esp_timer_get_time();
         if (trigger_timestamp_us == 0U) {
             trigger_timestamp_us = static_cast<uint64_t>(suspend_started_us);
@@ -3750,7 +4476,7 @@ class ActiveHost final {
             RecordHostFailure(static_cast<uint32_t>(suspend_result.error()));
             controls_.UpdateAppLifecycle(catalog_.apps[foreground_index_].app_id.data(),
                                          RemoteLifecycleText(app_controller_.state()));
-            return;
+            return false;
         }
         controls_.UpdateAppLifecycle(catalog_.apps[foreground_index_].app_id.data(), "suspended");
         const int64_t suspend_completed_us = esp_timer_get_time();
@@ -3759,7 +4485,8 @@ class ActiveHost final {
         // scaled into the suspended App card as part of the Guest image.
         LeaveForegroundUi();
         micropixel_check_heap("before Hall capture and transition");
-        auto snapshot_result = shell_.CaptureGuestFrame(foreground_index_, trigger_timestamp_us);
+        auto snapshot_result = shell_.CaptureGuestFrame(FindHallIndex(catalog_.apps[foreground_index_].app_id.data()),
+                                                        trigger_timestamp_us);
         micropixel_check_heap("after Hall capture and transition");
         const int64_t snapshot_completed_us = esp_timer_get_time();
         if (snapshot_result) {
@@ -3783,9 +4510,11 @@ class ActiveHost final {
                  static_cast<uint64_t>(snapshot_completed_us) - trigger_timestamp_us);
         ESP_LOGI(kTag, "suspended App moved to Hall: index=%" PRIu32, foreground_index_);
         state_ = State::kHall;
+        return true;
     }
 
     void LeaveForegroundUi() {
+        shell_.SetBearCapsuleVisible(false, bear_mood_);
         shell_.StopWatchingGuestActions();
         shell_.UpdatePerformanceOverlay(false, host_ui::CpuUsageSample{});
     }
@@ -3809,7 +4538,20 @@ class ActiveHost final {
     remote_control::RemoteControlAgent& remote_control_;
     runtime::AppRuntime& app_runtime_;
     std::array<char, MICROPIXEL_BUNDLE_LOCALE_MAX_LENGTH + 1U> effective_locale_{};
-    State state_{State::kHall};
+    State state_{State::kBearHome};
+    host_ui::bear::BearPreferences bear_prefs_{host_ui::bear::DefaultBearPreferences()};
+    host_ui::bear::BearMood bear_mood_{host_ui::bear::BearMood::kIdle};
+    host_ui::bear::BearVoiceVisualState bear_voice_{.idle = true};
+    host_ui::bear::BearSfxPlayer bear_sfx_{};
+    std::mutex voice_mutex_{};
+    uint8_t voice_state_{MICROPIXEL_VOICE_STATE_IDLE};
+    uint16_t voice_level_per_mille_{};
+    uint8_t voice_pending_command_{};
+    bool voice_dirty_{};
+    bool voice_manual_start_pending_{};
+    bool voice_barge_in_pending_{};
+    int64_t voice_barge_in_deadline_us_{};
+    bool bear_ready_logged_{};
     runtime::AppRunOutcome last_outcome_{};
     const runtime::AppRunOutcome* outcome_{};
     host_ui::HallStatus hall_status_;

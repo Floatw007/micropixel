@@ -19,6 +19,7 @@ constexpr char kControlNamespace[] = "control";
 constexpr char kSettingsKey[] = "ui";
 constexpr char kLocaleSettingsKey[] = "locale";
 constexpr char kControlSettingsKey[] = "settings";
+constexpr char kBearPreferencesKey[] = "bear_v1";
 constexpr uint8_t kSettingsVersion = 4U;
 constexpr uint8_t kLocaleSettingsVersion = 1U;
 constexpr uint8_t kControlSettingsVersion = 1U;
@@ -325,6 +326,56 @@ bool SystemSettingsStore::SaveRemoteControl(const RemoteControlModel& model) con
         return false;
     }
     ESP_LOGI(kTag, "saved Remote Control setting: enabled=%s", model.enabled ? "yes" : "no");
+    return true;
+}
+
+bool SystemSettingsStore::LoadBearPreferences(bear::BearPreferences& preferences, bool* found) const {
+    if (found != nullptr) {
+        *found = false;
+    }
+    if (handle_ == 0U) {
+        return false;
+    }
+    size_t size = 0U;
+    esp_err_t error = nvs_get_blob(handle_, kBearPreferencesKey, nullptr, &size);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        preferences = bear::DefaultBearPreferences();
+        ESP_LOGI(kTag, "no saved Bear preferences; using defaults");
+        return true;
+    }
+    if (error != ESP_OK || size != sizeof(bear::BearPreferences)) {
+        ESP_LOGW(kTag, "ignored unreadable Bear preferences record");
+        return false;
+    }
+    bear::BearPreferences loaded{};
+    error = nvs_get_blob(handle_, kBearPreferencesKey, &loaded, &size);
+    if (error != ESP_OK || size != sizeof(loaded) || !bear::ValidBearPreferences(loaded)) {
+        ESP_LOGW(kTag, "ignored invalid Bear preferences record");
+        return false;
+    }
+    preferences = loaded;
+    if (found != nullptr) {
+        *found = true;
+    }
+    ESP_LOGI(kTag, "restored Bear preferences: idle=%us anim=%u%% gain=%u flags=0x%02x",
+             static_cast<unsigned>(preferences.idle_timeout_seconds),
+             static_cast<unsigned>(preferences.animation_percent),
+             static_cast<unsigned>(preferences.answer_gain_per_mille), static_cast<unsigned>(preferences.flags));
+    return true;
+}
+
+bool SystemSettingsStore::SaveBearPreferences(const bear::BearPreferences& preferences) const {
+    if (handle_ == 0U || !bear::ValidBearPreferences(preferences)) {
+        return false;
+    }
+    esp_err_t error = nvs_set_blob(handle_, kBearPreferencesKey, &preferences, sizeof(preferences));
+    if (error == ESP_OK) {
+        error = nvs_commit(handle_);
+    }
+    if (error != ESP_OK) {
+        ESP_LOGE(kTag, "failed to persist Bear preferences: %s", esp_err_to_name(error));
+        return false;
+    }
     return true;
 }
 

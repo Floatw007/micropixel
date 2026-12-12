@@ -132,18 +132,98 @@ void SystemGestureRouter::ClearSystemActionSink(void* context) {
     portEXIT_CRITICAL(&sink_lock_);
 }
 
+void SystemGestureRouter::BindOverlayTouchInterceptor(OverlayTouchCallback callback, void* context) {
+    portENTER_CRITICAL(&sink_lock_);
+    overlay_touch_ = callback;
+    overlay_context_ = context;
+    overlay_captured_ = false;
+    overlay_captured_id_ = 0U;
+    portEXIT_CRITICAL(&sink_lock_);
+}
+
+void SystemGestureRouter::ClearOverlayTouchInterceptor(void* context) {
+    portENTER_CRITICAL(&sink_lock_);
+    if (overlay_context_ == context) {
+        overlay_touch_ = nullptr;
+        overlay_context_ = nullptr;
+        overlay_captured_ = false;
+        overlay_captured_id_ = 0U;
+    }
+    portEXIT_CRITICAL(&sink_lock_);
+
+    for (;;) {
+        portENTER_CRITICAL(&sink_lock_);
+        const uint32_t inflight = overlay_inflight_;
+        portEXIT_CRITICAL(&sink_lock_);
+        if (inflight == 0U) {
+            break;
+        }
+        vTaskDelay(1U);
+    }
+}
+
 bool SystemGestureRouter::Receive(void* context, const device::TouchSample& sample) {
     return context != nullptr && static_cast<SystemGestureRouter*>(context)->Route(sample);
 }
 
 bool SystemGestureRouter::Route(const device::TouchSample& sample) {
     NotifyActivity();
+    {
+        OverlayTouchCallback overlay_cb = nullptr;
+        void* overlay_ctx = nullptr;
+        portENTER_CRITICAL(&sink_lock_);
+        if (overlay_touch_ != nullptr && overlay_captured_ && sample.id == overlay_captured_id_) {
+            overlay_cb = overlay_touch_;
+            overlay_ctx = overlay_context_;
+            ++overlay_inflight_;
+        }
+        portEXIT_CRITICAL(&sink_lock_);
+
+        if (overlay_cb != nullptr) {
+            const bool consumed = overlay_cb(overlay_ctx, sample);
+            portENTER_CRITICAL(&sink_lock_);
+            --overlay_inflight_;
+            if (sample.phase == device::TouchPhase::kUp || sample.phase == device::TouchPhase::kCancel) {
+                overlay_captured_ = false;
+                overlay_captured_id_ = 0U;
+            }
+            portEXIT_CRITICAL(&sink_lock_);
+            if (consumed) {
+                return true;
+            }
+        }
+    }
     if (!candidate_.active && sample.timestamp_us < quarantine_until_us_) {
         return true;
     }
     if (sample.phase == device::TouchPhase::kDown && !candidate_.active) {
         if (sample.x < 0 || sample.y < 0 || sample.x >= width_ || sample.y >= height_) {
             return Forward(sample);
+        }
+        {
+            OverlayTouchCallback overlay_cb = nullptr;
+            void* overlay_ctx = nullptr;
+            portENTER_CRITICAL(&sink_lock_);
+            if (overlay_touch_ != nullptr && !overlay_captured_) {
+                overlay_cb = overlay_touch_;
+                overlay_ctx = overlay_context_;
+                ++overlay_inflight_;
+            }
+            portEXIT_CRITICAL(&sink_lock_);
+
+            if (overlay_cb != nullptr) {
+                const bool consumed = overlay_cb(overlay_ctx, sample);
+                portENTER_CRITICAL(&sink_lock_);
+                --overlay_inflight_;
+                if (consumed) {
+                    overlay_captured_ = true;
+                    overlay_captured_id_ = sample.id;
+                }
+                portEXIT_CRITICAL(&sink_lock_);
+                if (consumed) {
+                    return true;
+                }
+            }
         }
         Edge edge = Edge::kNone;
         const int32_t top_reserved_edge_height =

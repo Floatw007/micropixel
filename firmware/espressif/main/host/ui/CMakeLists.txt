@@ -1,7 +1,13 @@
 # Host-owned system UI models, routing, locale, and persisted settings.
 list(APPEND micropixel_sources
+    "host/ui/bear/bear_capsule_layout.cpp"
+    "host/ui/bear/bear_renderer.cpp"
+    "host/ui/bear/bear_rig.cpp"
     "host/ui/lvgl/square_common/app_management_ui.cpp"
     "host/ui/lvgl/square_common/appearance_ui.cpp"
+    "host/ui/lvgl/square_common/bear_home_ui.cpp"
+    "host/ui/lvgl/square_common/bear_overlay_ui.cpp"
+    "host/ui/lvgl/square_common/bear_settings_ui.cpp"
     "host/ui/lvgl/square_common/default_keyboard.cpp"
     "host/ui/lvgl/square_common/guest_gesture_hint_ui.cpp"
     "host/ui/lvgl/square_common/hall_card_ui.cpp"

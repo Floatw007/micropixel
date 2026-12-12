@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "fake_nvs.hpp"
+#include "host/voice/host_voice_commands.hpp"
 #include "host/voice/voice_audio_pipeline.hpp"
 #include "host/voice/voice_profile_store.hpp"
 #include "host/voice/voice_session_state.hpp"
@@ -277,6 +278,82 @@ void TestVoiceSessionState() {
             MICROPIXEL_STATUS_OK);
     Require(text_res.chunk_length == 5U && (text_res.flags & MICROPIXEL_VOICE_TEXT_FINAL) != 0U);
     state.EndSessionReservation();
+
+    // 2-slot observer: Host slot 0 survives Guest slot 1 bind/unbind.
+    EventLog guest_log;
+    state.BindUpdateSink(sink, &guest_log);
+    log.updates.clear();
+    guest_log.updates.clear();
+    state.SetFollowUpListening();
+    Require(log.updates.size() == 1U && log.updates[0].payload.value == MICROPIXEL_VOICE_STATE_LISTENING);
+    Require(guest_log.updates.size() == 1U && guest_log.updates[0].payload.value == MICROPIXEL_VOICE_STATE_LISTENING);
+    Require(state.GetState(resp) == MICROPIXEL_STATUS_OK && resp.state == MICROPIXEL_VOICE_STATE_LISTENING &&
+            resp.session_id == 0U);
+
+    state.UnbindUpdateSink(&guest_log);
+    log.updates.clear();
+    guest_log.updates.clear();
+    state.ClearFollowUpListeningIfInactive();
+    Require(log.updates.size() == 1U && log.updates[0].payload.value == MICROPIXEL_VOICE_STATE_IDLE);
+    Require(guest_log.updates.empty());
+
+    // Reservation succeeds directly from follow-up listening and ClearFollowUpListeningIfInactive is a no-op while
+    // active.
+    state.SetFollowUpListening();
+    Require(state.TryReserveSession());
+    (void)state.ActivateReservedSession();
+    state.ClearFollowUpListeningIfInactive();
+    Require(state.IsSessionActive());
+    state.EndSessionReservation();
+
+    // Host-owned session isolation & atomic cancellation guard against stale re-arming.
+    state.BindUpdateSink(sink, &guest_log);
+    log.updates.clear();
+    guest_log.updates.clear();
+    Require(state.TryReserveSession());
+    (void)state.ActivateReservedSession(true);
+    state.AppendText(MICROPIXEL_VOICE_TEXT_TRANSCRIPT, "secret", 6U, true);
+    Require(state.GetState(resp) == MICROPIXEL_STATUS_OK);
+    Require(state.ReadText(MICROPIXEL_VOICE_TEXT_TRANSCRIPT, resp.transcript_revision, 0U, text_buf, text_res) ==
+            MICROPIXEL_STATUS_STALE_STATE);
+    Require(!log.updates.empty() && guest_log.updates.empty());
+    (void)state.MarkCancelledAndEmitIdle();
+    Require(!state.FinishToFollowUpOrEndReservation(true, true));
+    Require(!state.IsSessionActive());
+    Require(!state.IsHostOwnedSession());
+
+    // ScopedHostVoiceCall nesting + error turn gating + idle follow-up cleanup.
+    Require(!micropixel::host::voice::IsHostVoiceCallActive());
+    {
+        const micropixel::host::voice::ScopedHostVoiceCall outer;
+        Require(micropixel::host::voice::IsHostVoiceCallActive());
+        {
+            const micropixel::host::voice::ScopedHostVoiceCall inner;
+            Require(micropixel::host::voice::IsHostVoiceCallActive());
+        }
+        Require(micropixel::host::voice::IsHostVoiceCallActive());
+    }
+    Require(!micropixel::host::voice::IsHostVoiceCallActive());
+
+    Require(state.TryReserveSession());
+    (void)state.ActivateReservedSession(true);
+    Require(state.IsHostOwnedSession() && !state.HasTurnError());
+    state.SetState(MICROPIXEL_VOICE_STATE_ERROR, MICROPIXEL_STATUS_INTERNAL);
+    Require(state.HasTurnError());
+    state.EndSessionReservation();
+    Require(!state.IsHostOwnedSession());
+
+    Require(state.TryReserveSession());
+    (void)state.ActivateReservedSession(true);
+    Require(!state.HasTurnError());
+    Require(state.FinishToFollowUpOrEndReservation(true, true));
+    Require(state.IsHostOwnedSession());
+    log.updates.clear();
+    Require(state.TryReserveIdleCleanup());
+    Require(!state.TryReserveSession());
+    Require(!state.IsHostOwnedSession());
+    Require(log.updates.size() == 1U && log.updates[0].payload.value == MICROPIXEL_VOICE_STATE_IDLE);
+    state.ReleaseConfigure();
 }
 
 void TestVoiceAudioPipeline() {

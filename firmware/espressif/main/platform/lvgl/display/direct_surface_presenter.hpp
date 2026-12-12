@@ -49,8 +49,9 @@ struct ScanoutOverlayImage final {
 enum class ScanoutOverlayLayer : uint8_t {
     kPerformanceHud = 0,
     kGestureHint = 1,
+    kBearCapsule = 2,
 };
-inline constexpr int kScanoutOverlayLayers = 2;
+inline constexpr int kScanoutOverlayLayers = 3;
 
 // Panel-space rectangle of a App Surface frame that changed since the previous one.
 struct AppSurfaceFrameRect final {
@@ -146,7 +147,7 @@ class DirectSurfacePresenter final {
     // are busy; the caller simply retries on its next sample.
     [[nodiscard]] bool SetOverlay(ScanoutOverlayLayer layer, const ScanoutOverlayImage& image);
     void ClearOverlay(ScanoutOverlayLayer layer);
-    static constexpr uint32_t kOverlayMaxHeight = 64U;
+    static constexpr uint32_t kOverlayMaxHeight = 112U;
 
     [[nodiscard]] int32_t Create(const device::DirectSurfaceConfig& config,
                                  const device::DirectSurfaceReleaseSink& sink, device::DirectSurfaceInfo& info_out);

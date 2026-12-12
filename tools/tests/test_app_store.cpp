@@ -374,7 +374,7 @@ std::vector<uint8_t> MakeBundle(std::string_view app_id, uint8_t fill, uint32_t 
     std::memcpy(header.app_id, app_id.data(), app_id.size());
     micropixel_bundle_section_t section{};
     section.kind = component ? MICROPIXEL_BUNDLE_SECTION_APP_METADATA : MICROPIXEL_BUNDLE_SECTION_AOT;
-    section.reserved0 = component ? MICROPIXEL_BUNDLE_AOT_TARGET_MASK_NONE : aot_target_mask;
+    section.reserved0 = component ? static_cast<uint32_t>(MICROPIXEL_BUNDLE_AOT_TARGET_MASK_NONE) : aot_target_mask;
     std::memcpy(bundle.data() + header.toc_offset, &section, sizeof(section));
     header.header_hash = HeaderHash(header);
     std::memcpy(bundle.data(), &header, sizeof(header));

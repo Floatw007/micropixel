@@ -12,6 +12,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "model_path.h"
+#include "sdkconfig.h"
+
+#if CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#endif
 
 namespace micropixel::host::voice {
 
@@ -27,6 +32,8 @@ class VoiceSpeechFrontend final {
     using WakeCallback = void (*)(void* context);
     using LocalCommandCallback = void (*)(void* context, uint8_t command_id);
     using SessionActiveCallback = bool (*)(void* context);
+    using FollowUpSpeechCallback = void (*)(void* context);
+    using FollowUpExpiredCallback = void (*)(void* context);
 
     struct HandshakeBufferSnapshot final {
         uint32_t oldest{};
@@ -43,6 +50,7 @@ class VoiceSpeechFrontend final {
     [[nodiscard]] bool Initialize(const std::atomic<bool>& local_commands_enabled, WakeCallback on_wake,
                                   LocalCommandCallback on_local_command, SessionActiveCallback is_session_active,
                                   void* callback_context);
+    void SetFollowUpCallbacks(FollowUpSpeechCallback on_follow_up_speech, FollowUpExpiredCallback on_follow_up_expired);
     void Shutdown();
 
     [[nodiscard]] bool HasWakeWord() const { return afe_data_ != nullptr; }
@@ -51,6 +59,9 @@ class VoiceSpeechFrontend final {
 
     void ResetLocalCommands();
     [[nodiscard]] uint8_t FeedLocalCommands(const int16_t* samples, uint32_t frames);
+    void ArmFollowUpWindow(uint32_t duration_ms = 6000U, uint32_t guard_ms = 350U);
+    bool DisarmFollowUpWindow();
+    [[nodiscard]] bool IsFollowUpActive() const { return follow_up_deadline_us_.load(std::memory_order_acquire) != 0; }
 
     void ArmHandshakeCapture();
     void CancelHandshakeCapture();
@@ -78,7 +89,11 @@ class VoiceSpeechFrontend final {
     WakeCallback on_wake_{};
     LocalCommandCallback on_local_command_{};
     SessionActiveCallback is_session_active_{};
+    FollowUpSpeechCallback on_follow_up_speech_{};
+    FollowUpExpiredCallback on_follow_up_expired_{};
     void* callback_context_{};
+    std::atomic<int64_t> follow_up_deadline_us_{};
+    std::atomic<int64_t> follow_up_guard_until_us_{};
 
     TaskHandle_t feed_task_handle_{};
     TaskHandle_t detect_task_handle_{};
@@ -113,6 +128,9 @@ class VoiceSpeechFrontend final {
     uint32_t handshake_preroll_size_{};
     bool handshake_capture_active_{};
     bool handshake_capture_overflow_{};
+#if CONFIG_PM_ENABLE
+    esp_pm_lock_handle_t cpu_freq_lock_{};
+#endif
 };
 
 }  // namespace micropixel::host::voice

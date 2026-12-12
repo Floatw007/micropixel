@@ -1,7 +1,7 @@
 #ifndef MICROPIXEL_PLATFORM_LVGL_HOST_POINTER_ROUTER_HPP
 #define MICROPIXEL_PLATFORM_LVGL_HOST_POINTER_ROUTER_HPP
 
-#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -9,7 +9,6 @@
 #include "esp_err.h"
 #include "esp_lv_adapter.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "lvgl.h"
 #include "platform/lvgl/host_pointer_event_queue.hpp"
 #include "platform/lvgl/lvgl_wakeup.hpp"
@@ -40,7 +39,10 @@ class HostPointerRouter final {
             return ESP_ERR_NO_MEM;
         }
         lv_indev_set_type(indev_, LV_INDEV_TYPE_POINTER);
-        lv_indev_set_mode(indev_, LV_INDEV_MODE_EVENT);
+        lv_indev_set_mode(indev_, LV_INDEV_MODE_TIMER);
+        lv_timer_t* timer = lv_indev_get_read_timer(indev_);
+        lv_timer_set_cb(timer, ReadIfPending);
+        lv_timer_set_period(timer, 12U);
         lv_indev_set_read_cb(indev_, Read);
         lv_indev_set_user_data(indev_, this);
         lv_indev_set_display(indev_, display_);
@@ -49,50 +51,49 @@ class HostPointerRouter final {
     }
 
     [[nodiscard]] bool Inject(const device::TouchSample& sample) {
-        for (;;) {
-            portENTER_CRITICAL(&lock_);
-            if (!enabled_) {
-                portEXIT_CRITICAL(&lock_);
-                return true;
-            }
-            const bool starts_touch = sample.phase == device::TouchPhase::kDown && !touch_active_;
-            if (!starts_touch &&
-                (!touch_active_ || sample.id != touch_id_ || sample.phase == device::TouchPhase::kDown)) {
-                portEXIT_CRITICAL(&lock_);
-                return true;
-            }
-            const HostPointerPushResult push_result = queue_.Push(sample);
-            if (push_result != HostPointerPushResult::kFull) {
-                if (starts_touch) {
-                    touch_active_ = true;
-                    touch_id_ = sample.id;
-                } else if (sample.phase == device::TouchPhase::kUp || sample.phase == device::TouchPhase::kCancel) {
-                    touch_active_ = false;
-                    release_queued_ = true;
-                }
-                portEXIT_CRITICAL(&lock_);
-                WakeReader();
-                return true;
-            }
+        portENTER_CRITICAL(&lock_);
+        if (!enabled_) {
             portEXIT_CRITICAL(&lock_);
-
-            // A queue containing only Down/Up/Cancel records must apply
-            // backpressure rather than orphaning LVGL's pointer state.
-            WakeReader();
-            vTaskDelay(1U);
+            return true;
         }
+        const bool starts_touch = sample.phase == device::TouchPhase::kDown && !touch_active_;
+        if (!starts_touch && (!touch_active_ || sample.id != touch_id_ || sample.phase == device::TouchPhase::kDown)) {
+            portEXIT_CRITICAL(&lock_);
+            return true;
+        }
+
+        // Reserve space for the matching release. Under sustained overload reject a
+        // whole new gesture before accepting Down. Move records are always evictable.
+        const bool has_room = !starts_touch || queue_.size() < QueueCapacity - 1U;
+        const bool accepted = has_room && queue_.Push(sample) != HostPointerPushResult::kFull;
+        if (accepted && starts_touch) {
+            touch_active_ = true;
+            touch_id_ = sample.id;
+        } else if (accepted &&
+                   (sample.phase == device::TouchPhase::kUp || sample.phase == device::TouchPhase::kCancel)) {
+            touch_active_ = false;
+            release_queued_ = true;
+        }
+        portEXIT_CRITICAL(&lock_);
+        WakeReader();
+        return accepted;
     }
 
     void SetEnabledLocked(bool enabled) {
         portENTER_CRITICAL(&lock_);
         queue_.Clear();
+        wake_pending_.store(false, std::memory_order_release);
         pointer_state_ = LV_INDEV_STATE_RELEASED;
         touch_active_ = false;
         release_queued_ = false;
         enabled_ = enabled;
         portEXIT_CRITICAL(&lock_);
         if (indev_ != nullptr) {
-            lv_indev_set_mode(indev_, LV_INDEV_MODE_EVENT);
+            if (enabled) {
+                lv_timer_resume(lv_indev_get_read_timer(indev_));
+            } else {
+                lv_timer_pause(lv_indev_get_read_timer(indev_));
+            }
             lv_indev_enable(indev_, enabled);
             lv_indev_reset(indev_, nullptr);
         }
@@ -108,6 +109,16 @@ class HostPointerRouter final {
     [[nodiscard]] lv_indev_t* indev() const { return indev_; }
 
    private:
+    // The adapter notification only runs due timers. Keep the enabled indev timer
+    // scheduled even between gestures so a failed try-lock cannot strand a Down.
+    static void ReadIfPending(lv_timer_t* timer) {
+        auto* indev = static_cast<lv_indev_t*>(lv_timer_get_user_data(timer));
+        auto* self = static_cast<HostPointerRouter*>(lv_indev_get_user_data(indev));
+        if (self->wake_pending_.load(std::memory_order_acquire) || self->pointer_state_ == LV_INDEV_STATE_PRESSED) {
+            lv_indev_read(indev);
+        }
+    }
+
     static void Read(lv_indev_t* indev, lv_indev_data_t* data) {
         auto* router = static_cast<HostPointerRouter*>(lv_indev_get_user_data(indev));
         if (router == nullptr || data == nullptr) {
@@ -132,6 +143,7 @@ class HostPointerRouter final {
         data->point = router->point_;
         data->state = router->enabled_ ? router->pointer_state_ : LV_INDEV_STATE_RELEASED;
         data->continue_reading = !router->queue_.empty();
+        if (!data->continue_reading) router->wake_pending_.store(false, std::memory_order_release);
         portEXIT_CRITICAL(&router->lock_);
         if (sample_read && router->display_ != nullptr) {
             RequestDisplayRefresh(router->display_);
@@ -142,17 +154,14 @@ class HostPointerRouter final {
     }
 
     void WakeReader() {
-        if (indev_ != nullptr && esp_lv_adapter_lock(-1) == ESP_OK) {
-            lv_timer_t* read_timer = lv_indev_get_read_timer(indev_);
-            if (read_timer != nullptr) {
-                lv_timer_resume(read_timer);
-                lv_timer_ready(read_timer);
-            }
-            esp_lv_adapter_unlock();
-        }
+        wake_pending_.store(true, std::memory_order_release);
+        // The 12 ms ReadIfPending timer is resumed whenever Host pointer input
+        // is enabled, so waking the adapter drains queue_ without calling
+        // esp_lv_adapter_lock(0) (which logs ESP_LOGE whenever LVGL is busy).
         (void)esp_lv_adapter_request_wake();
     }
 
+    std::atomic<bool> wake_pending_{};
     lv_display_t* display_{};
     lv_indev_t* indev_{};
     PointerReleasedSink released_sink_{};

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <type_traits>
 
 #include "device/text.hpp"
 #include "mbedtls/base64.h"
@@ -9,7 +10,8 @@
 namespace micropixel::firmware::local_control {
 
 void ResetHostCommand(control::HostCommand& command) {
-    std::memset(&command, 0, sizeof(command));
+    static_assert(std::is_trivially_copyable_v<control::HostCommand>);
+    std::memset(static_cast<void*>(&command), 0, sizeof(command));
     command.source = control::ControlSource::kRemote;
     command.type = control::HostCommandType::kCaptureScreen;
     command.launch_arguments.size = sizeof(command.launch_arguments);

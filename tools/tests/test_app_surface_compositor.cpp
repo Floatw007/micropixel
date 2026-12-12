@@ -742,7 +742,8 @@ void CachedContentContainerBecomesLayer() {
             .opacity = 255U,
             .visible = 1U,
             .sibling_order = id,
-            .flags = static_cast<uint16_t>(cached ? MICROPIXEL_GRAPHICS_SCENE_CONTAINER_FLAG_CACHED_CONTENT : 0U),
+            .flags =
+                cached ? static_cast<uint16_t>(MICROPIXEL_GRAPHICS_SCENE_CONTAINER_FLAG_CACHED_CONTENT) : uint16_t{0U},
         };
     };
     constexpr uint32_t kMaskWithFlags = kContainerMask | MICROPIXEL_GRAPHICS_SCENE_CONTAINER_FLAGS;

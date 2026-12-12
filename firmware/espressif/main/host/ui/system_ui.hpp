@@ -10,6 +10,7 @@
 #include "device/contracts/cellular.hpp"
 #include "device/contracts/power.hpp"
 #include "host/store_update_request.hpp"
+#include "host/ui/bear/bear_rig.hpp"
 
 namespace micropixel::host_ui {
 
@@ -505,6 +506,26 @@ struct WifiSettingsModel final {
     WifiConnectionState connection_state{WifiConnectionState::kDisconnected};
 };
 
+struct BearHomeModel final {
+    bear::BearMood mood{bear::BearMood::kIdle};
+    bear::BearPreferences preferences{bear::DefaultBearPreferences()};
+    bear::BearVoiceVisualState voice{};
+    bool voice_ready{};
+    bool wifi_connected{};
+    bool charging{};
+    uint8_t battery_percent{100U};
+    std::array<char, 16> clock_text{};
+};
+
+struct BearSettingsModel final {
+    bear::BearPreferences preferences{bear::DefaultBearPreferences()};
+    bear::BearSettingsPage active_page{bear::BearSettingsPage::kOverview};
+    bear::BearMood mood{bear::BearMood::kIdle};
+    bool voice_ready{};
+    bool wifi_connected{};
+    std::array<char, kFirmwareVersionTextCapacity> firmware_version{};
+};
+
 enum class SystemUiActionType {
     kLaunchApp,
     kStopApp,
@@ -550,6 +571,20 @@ enum class SystemUiActionType {
     kSetBrightness,
     kSetVolume,
     kTogglePerformanceOverlay,
+    kOpenHallFromBear,
+    kReturnToBearHome,
+    kBearTap,
+    kOpenBearSettings,
+    kCloseBearSettings,
+    kSelectBearSettingsPage,
+    kToggleBearPrefFlag,
+    kCycleBearIdleTimeout,
+    kCycleBearAnimPercent,
+    kCycleBearAnswerGain,
+    kClearBearContext,
+    kStartBearVoice,
+    kInterruptBearVoice,
+    kBearCapsuleHold,
     // Internal Host wake-up signals. SystemUi implementations never emit
     // these actions directly.
     kPowerButtonPressed,
@@ -558,6 +593,7 @@ enum class SystemUiActionType {
     kBatteryStateChanged,
     kTimeStateChanged,
     kRemoteCommandReady,
+    kVoiceStateChanged,
     kUserActivity,
     kOpenAppActions,
     // Presentation-only wake-up, consumed by SystemShell on the Host task.
@@ -662,6 +698,41 @@ class SystemUi {
     virtual void UpdatePerformanceOverlay(bool enabled, const CpuUsageSample& cpu) = 0;
     virtual void ApplyBrightness(uint8_t percent) = 0;
     virtual void ApplyVolume(uint8_t percent) = 0;
+    [[nodiscard]] virtual std::expected<void, SystemUiError> ShowBearHome(const BearHomeModel& model,
+                                                                          SystemUiActionSink action_sink,
+                                                                          void* action_context) {
+        (void)model;
+        (void)action_sink;
+        (void)action_context;
+        return std::unexpected(SystemUiError::kUnavailable);
+    }
+    virtual void UpdateBearHome(const BearHomeModel& model) { (void)model; }
+    virtual void LeaveBearHome() {}
+    virtual void SetBearCapsuleVisible(bool visible, bear::BearMood mood, SystemUiActionSink action_sink,
+                                       void* action_context) {
+        (void)visible;
+        (void)mood;
+        (void)action_sink;
+        (void)action_context;
+    }
+    virtual void UpdateBearCapsule(bear::BearMood mood, float speech_level) {
+        (void)mood;
+        (void)speech_level;
+    }
+    virtual void ShowTransientToast(const char* text, uint32_t duration_ms = 2000U) {
+        (void)text;
+        (void)duration_ms;
+    }
+    [[nodiscard]] virtual std::expected<void, SystemUiError> ShowBearSettings(const BearSettingsModel& model,
+                                                                              SystemUiActionSink action_sink,
+                                                                              void* action_context) {
+        (void)model;
+        (void)action_sink;
+        (void)action_context;
+        return std::unexpected(SystemUiError::kUnavailable);
+    }
+    virtual void UpdateBearSettings(const BearSettingsModel& model) { (void)model; }
+    virtual void LeaveBearSettings() {}
     [[nodiscard]] virtual std::expected<void, SystemUiError> ShowShutdown() = 0;
 
    protected:

@@ -93,6 +93,9 @@ std::optional<SystemUiAction> SystemShell::PollAction(TickType_t timeout) {
         } else if (action.type == SystemUiActionType::kRemoteCommandReady) {
             remote_command_pending_.store(false, std::memory_order_release);
             remote_command_queued_.store(false, std::memory_order_release);
+        } else if (action.type == SystemUiActionType::kVoiceStateChanged) {
+            voice_state_change_pending_.store(false, std::memory_order_release);
+            voice_state_change_queued_.store(false, std::memory_order_release);
         } else if (action.type == SystemUiActionType::kUserActivity) {
             user_activity_pending_.store(false, std::memory_order_release);
             user_activity_queued_.store(false, std::memory_order_release);
@@ -104,6 +107,7 @@ std::optional<SystemUiAction> SystemShell::PollAction(TickType_t timeout) {
         QueuePendingBatteryStateChange();
         QueuePendingTimeStateChange();
         QueuePendingRemoteCommand();
+        QueuePendingVoiceStateChange();
         QueuePendingUserActivity();
         QueuePendingOpenSystemMenu();
         if (action.type != SystemUiActionType::kPowerButtonPressed) {
@@ -266,6 +270,42 @@ void SystemShell::ApplyBrightness(uint8_t percent) { ui_.ApplyBrightness(percent
 
 void SystemShell::ApplyVolume(uint8_t percent) { ui_.ApplyVolume(percent); }
 
+std::expected<void, SystemUiError> SystemShell::ShowBearHome(const BearHomeModel& model) {
+    if (action_queue_ == nullptr) {
+        return std::unexpected(SystemUiError::kUnavailable);
+    }
+    ResetActionQueue();
+    return ui_.ShowBearHome(model, ReceiveAction, this);
+}
+
+void SystemShell::UpdateBearHome(const BearHomeModel& model) { ui_.UpdateBearHome(model); }
+
+void SystemShell::LeaveBearHome() { ui_.LeaveBearHome(); }
+
+void SystemShell::SetBearCapsuleVisible(bool visible, bear::BearMood mood) {
+    ui_.SetBearCapsuleVisible(visible, mood, ReceiveAction, this);
+}
+
+void SystemShell::UpdateBearCapsule(bear::BearMood mood, float speech_level) {
+    ui_.UpdateBearCapsule(mood, speech_level);
+}
+
+void SystemShell::ShowTransientToast(const char* text, uint32_t duration_ms) {
+    ui_.ShowTransientToast(text, duration_ms);
+}
+
+std::expected<void, SystemUiError> SystemShell::ShowBearSettings(const BearSettingsModel& model) {
+    if (action_queue_ == nullptr) {
+        return std::unexpected(SystemUiError::kUnavailable);
+    }
+    ResetActionQueue();
+    return ui_.ShowBearSettings(model, ReceiveAction, this);
+}
+
+void SystemShell::UpdateBearSettings(const BearSettingsModel& model) { ui_.UpdateBearSettings(model); }
+
+void SystemShell::LeaveBearSettings() { ui_.LeaveBearSettings(); }
+
 std::expected<void, SystemUiError> SystemShell::ShowShutdown() {
     ui_.StopWatchingGuestActions(this);
     return ui_.ShowShutdown();
@@ -355,6 +395,14 @@ void SystemShell::NotifyRemoteCommandReady() {
     }
     remote_command_pending_.store(true, std::memory_order_release);
     QueuePendingRemoteCommand();
+}
+
+void SystemShell::NotifyVoiceStateChanged() {
+    if (action_queue_ == nullptr) {
+        return;
+    }
+    voice_state_change_pending_.store(true, std::memory_order_release);
+    QueuePendingVoiceStateChange();
 }
 
 uint32_t SystemShell::UserIdleMs() const {
@@ -460,6 +508,17 @@ void SystemShell::QueuePendingRemoteCommand() {
     }
 }
 
+void SystemShell::QueuePendingVoiceStateChange() {
+    if (action_queue_ == nullptr || !voice_state_change_pending_.load(std::memory_order_acquire) ||
+        voice_state_change_queued_.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    const SystemUiAction action{.type = SystemUiActionType::kVoiceStateChanged};
+    if (xQueueSend(action_queue_, &action, 0U) != pdTRUE) {
+        voice_state_change_queued_.store(false, std::memory_order_release);
+    }
+}
+
 void SystemShell::QueuePendingUserActivity() {
     if (action_queue_ == nullptr || !user_activity_pending_.load(std::memory_order_acquire) ||
         user_activity_queued_.exchange(true, std::memory_order_acq_rel)) {
@@ -549,6 +608,7 @@ void SystemShell::ResetActionQueue() {
     battery_state_change_queued_.store(false, std::memory_order_release);
     time_state_change_queued_.store(false, std::memory_order_release);
     remote_command_queued_.store(false, std::memory_order_release);
+    voice_state_change_queued_.store(false, std::memory_order_release);
     user_activity_queued_.store(false, std::memory_order_release);
     open_system_menu_queued_.store(false, std::memory_order_release);
     QueuePendingPowerButton();
@@ -557,6 +617,7 @@ void SystemShell::ResetActionQueue() {
     QueuePendingBatteryStateChange();
     QueuePendingTimeStateChange();
     QueuePendingRemoteCommand();
+    QueuePendingVoiceStateChange();
     QueuePendingUserActivity();
     QueuePendingOpenSystemMenu();
 }

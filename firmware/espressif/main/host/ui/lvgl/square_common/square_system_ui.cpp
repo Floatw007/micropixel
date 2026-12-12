@@ -51,19 +51,21 @@ std::expected<void, host_ui::SystemUiError> SquareSystemUi::RestoreGuestView() {
     state_.hall_app_count = 0U;
     state_.hall_launch_enabled = false;
     lv_obj_t* guest_frame = state_.GuestFrameLocked();
-    if (state_.display == nullptr || state_.root == nullptr || guest_frame == nullptr) {
+    if (state_.display == nullptr || guest_frame == nullptr) {
         return std::unexpected(host_ui::SystemUiError::kRenderFailed);
     }
     DisplayTransition* transition = presentation_.Transition();
-    const bool transitioned =
-        transition != nullptr && transition->AnimateToGuest(state_.root, guest_frame, presentation,
-                                                            state_.profile.square.guest_transition_duration_ms);
+    const bool transitioned = state_.root != nullptr && transition != nullptr &&
+                              transition->AnimateToGuest(state_.root, guest_frame, presentation,
+                                                         state_.profile.square.guest_transition_duration_ms);
     if (esp_lv_adapter_lock(-1) != ESP_OK) {
         return std::unexpected(host_ui::SystemUiError::kRenderFailed);
     }
     state_.SetHostPointerEnabledLocked(false);
-    lv_obj_delete(state_.root);
-    state_.root = nullptr;
+    if (state_.root != nullptr) {
+        lv_obj_delete(state_.root);
+        state_.root = nullptr;
+    }
     state_.DropLaunchBitmapLocked();
     lv_obj_set_hidden(guest_frame, false);
     lv_obj_move_foreground(guest_frame);
@@ -232,6 +234,41 @@ void SquareSystemUi::ApplyVolume(uint8_t percent) {
         control->ApplyVolume(percent);
     }
 }
+
+std::expected<void, host_ui::SystemUiError> SquareSystemUi::ShowBearHome(const host_ui::BearHomeModel& model,
+                                                                         host_ui::SystemUiActionSink action_sink,
+                                                                         void* action_context) {
+    return state_.bear_home_ui.Show(model, action_sink, action_context);
+}
+
+void SquareSystemUi::UpdateBearHome(const host_ui::BearHomeModel& model) { state_.bear_home_ui.Update(model); }
+
+void SquareSystemUi::LeaveBearHome() { state_.bear_home_ui.Leave(); }
+
+void SquareSystemUi::SetBearCapsuleVisible(bool visible, bear::BearMood mood, host_ui::SystemUiActionSink action_sink,
+                                           void* action_context) {
+    state_.bear_overlay_ui.SetCapsuleVisible(visible, mood, action_sink, action_context);
+}
+
+void SquareSystemUi::UpdateBearCapsule(bear::BearMood mood, float speech_level) {
+    state_.bear_overlay_ui.UpdateCapsule(mood, speech_level);
+}
+
+void SquareSystemUi::ShowTransientToast(const char* text, uint32_t duration_ms) {
+    state_.bear_overlay_ui.ShowToast(text, duration_ms);
+}
+
+std::expected<void, host_ui::SystemUiError> SquareSystemUi::ShowBearSettings(const host_ui::BearSettingsModel& model,
+                                                                             host_ui::SystemUiActionSink action_sink,
+                                                                             void* action_context) {
+    return state_.bear_settings_ui.Show(model, action_sink, action_context);
+}
+
+void SquareSystemUi::UpdateBearSettings(const host_ui::BearSettingsModel& model) {
+    state_.bear_settings_ui.Update(model);
+}
+
+void SquareSystemUi::LeaveBearSettings() { state_.bear_settings_ui.Leave(); }
 
 std::expected<void, host_ui::SystemUiError> SquareSystemUi::ShowShutdown() {
     return state_.ShowShutdown(PrepareShutdownLocked, this);

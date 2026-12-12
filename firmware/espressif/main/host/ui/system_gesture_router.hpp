@@ -30,6 +30,9 @@ class SystemGestureRouter final : public device::Input {
 
     void BindSystemActionSink(SystemUiActionSink sink, void* context);
     void ClearSystemActionSink(void* context);
+    using OverlayTouchCallback = bool (*)(void* context, const device::TouchSample& sample);
+    void BindOverlayTouchInterceptor(OverlayTouchCallback callback, void* context);
+    void ClearOverlayTouchInterceptor(void* context);
 
    private:
     enum class Edge : uint8_t {
@@ -73,6 +76,11 @@ class SystemGestureRouter final : public device::Input {
     uint32_t activity_inflight_{};
     SystemUiActionSink system_sink_{};
     void* system_context_{};
+    OverlayTouchCallback overlay_touch_{};
+    void* overlay_context_{};
+    uint32_t overlay_inflight_{};
+    bool overlay_captured_{};
+    uint32_t overlay_captured_id_{};
     Candidate candidate_{};
     uint64_t quarantine_until_us_{};
 };

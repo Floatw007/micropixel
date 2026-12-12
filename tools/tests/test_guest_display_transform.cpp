@@ -29,8 +29,8 @@ int main() {
     using micropixel::detail::MapTextureRect;
     using micropixel::detail::ScaleCoordinate;
 
-    for (const auto size : {std::pair{480U, 480U}, std::pair{720U, 720U}, std::pair{320U, 240U}, std::pair{240U, 320U},
-                            std::pair{481U, 723U}, std::pair{0U, 480U}}) {
+    for (const auto& size : {std::pair{480U, 480U}, std::pair{720U, 720U}, std::pair{320U, 240U}, std::pair{240U, 320U},
+                             std::pair{481U, 723U}, std::pair{0U, 480U}}) {
         micropixel_app_environment_t environment{};
         micropixel_app_set_logical_display(&environment, size.first, size.second);
         const auto guest = MakeDisplayTransform(size.first, size.second, legacy);

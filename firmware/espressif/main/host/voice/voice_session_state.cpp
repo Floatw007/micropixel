@@ -21,11 +21,14 @@ void VoiceSessionState::ReleaseConfigure() {
 
 bool VoiceSessionState::TryReserveSession() {
     std::lock_guard lock(mutex_);
-    if (session_active_ || configuring_ || state_ == MICROPIXEL_VOICE_STATE_LISTENING ||
-        state_ == MICROPIXEL_VOICE_STATE_THINKING || state_ == MICROPIXEL_VOICE_STATE_SPEAKING) {
+    const bool allow_idle_state = follow_up_listening_ || (state_ != MICROPIXEL_VOICE_STATE_LISTENING &&
+                                                           state_ != MICROPIXEL_VOICE_STATE_THINKING &&
+                                                           state_ != MICROPIXEL_VOICE_STATE_SPEAKING);
+    if (session_active_ || configuring_ || !allow_idle_state) {
         return false;
     }
     session_active_ = true;
+    follow_up_listening_ = false;
     cancel_.store(false, std::memory_order_release);
     cancel_state_emitted_ = false;
     return true;
@@ -35,6 +38,9 @@ void VoiceSessionState::CancelReservedOffline() {
     {
         std::lock_guard lock(mutex_);
         session_active_ = false;
+        follow_up_listening_ = false;
+        host_owned_session_ = false;
+        turn_error_ = false;
         session_active_atomic_.store(false, std::memory_order_release);
         cancel_.store(false, std::memory_order_release);
         cancel_state_emitted_ = false;
@@ -43,7 +49,7 @@ void VoiceSessionState::CancelReservedOffline() {
     SetState(MICROPIXEL_VOICE_STATE_OFFLINE, MICROPIXEL_STATUS_WOULD_BLOCK);
 }
 
-VoiceSessionIdentity VoiceSessionState::ActivateReservedSession() {
+VoiceSessionIdentity VoiceSessionState::ActivateReservedSession(bool host_owned) {
     VoiceSessionIdentity identity{};
     bool already_cancelled = false;
     {
@@ -53,6 +59,8 @@ VoiceSessionIdentity VoiceSessionState::ActivateReservedSession() {
         ++generation_;
         if (generation_ == 0U) ++generation_;
         ResetTextLocked();
+        host_owned_session_ = host_owned;
+        turn_error_ = false;
         identity = {.session_id = session_id_, .generation = generation_};
         already_cancelled = cancel_.load(std::memory_order_acquire);
         if (!already_cancelled) state_ = MICROPIXEL_VOICE_STATE_WOKEN;
@@ -72,15 +80,69 @@ void VoiceSessionState::AbortSessionStart() {
     {
         std::lock_guard lock(mutex_);
         session_active_ = false;
+        host_owned_session_ = false;
         session_active_atomic_.store(false, std::memory_order_release);
     }
     SetState(MICROPIXEL_VOICE_STATE_ERROR, MICROPIXEL_STATUS_RESOURCE_EXHAUSTED);
 }
 
-void VoiceSessionState::EndSessionReservation() {
+void VoiceSessionState::EndSessionReservation() { (void)FinishToFollowUpOrEndReservation(false, false); }
+
+bool VoiceSessionState::FinishToFollowUpOrEndReservation(bool arm_follow_up, bool host_owned) {
+    bool armed = false;
+    {
+        std::lock_guard lock(mutex_);
+        session_active_ = false;
+        session_active_atomic_.store(false, std::memory_order_release);
+        if (arm_follow_up && !cancel_.load(std::memory_order_acquire) && !configuring_) {
+            cancel_state_emitted_ = false;
+            follow_up_listening_ = true;
+            host_owned_session_ = host_owned;
+            state_ = MICROPIXEL_VOICE_STATE_LISTENING;
+            armed = true;
+        } else {
+            host_owned_session_ = false;
+        }
+    }
+    if (armed) {
+        last_status_.store(MICROPIXEL_STATUS_OK, std::memory_order_release);
+        micropixel_voice_event_payload_t payload{};
+        payload.value = MICROPIXEL_VOICE_STATE_LISTENING;
+        Emit(MICROPIXEL_VOICE_EVENT_STATE_CHANGED, MICROPIXEL_STATUS_OK, payload);
+    }
+    return armed;
+}
+
+bool VoiceSessionState::TryReserveIdleCleanup() {
+    bool should_emit = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (session_active_ || configuring_ || !follow_up_listening_) {
+            return false;
+        }
+        configuring_ = true;
+        follow_up_listening_ = false;
+        host_owned_session_ = false;
+        state_ = MICROPIXEL_VOICE_STATE_IDLE;
+        should_emit = true;
+    }
+    if (should_emit) {
+        last_status_.store(MICROPIXEL_STATUS_OK, std::memory_order_release);
+        micropixel_voice_event_payload_t payload{};
+        payload.value = MICROPIXEL_VOICE_STATE_IDLE;
+        Emit(MICROPIXEL_VOICE_EVENT_STATE_CHANGED, MICROPIXEL_STATUS_OK, payload);
+    }
+    return true;
+}
+
+bool VoiceSessionState::IsHostOwnedSession() const {
     std::lock_guard lock(mutex_);
-    session_active_ = false;
-    session_active_atomic_.store(false, std::memory_order_release);
+    return host_owned_session_ && (session_active_ || follow_up_listening_);
+}
+
+bool VoiceSessionState::HasTurnError() const {
+    std::lock_guard lock(mutex_);
+    return turn_error_;
 }
 
 VoiceSessionIdentity VoiceSessionState::SnapshotIdentity() const {
@@ -106,6 +168,7 @@ VoiceSessionIdentity VoiceSessionState::MarkCancelledAndEmitIdle() {
         std::lock_guard lock(mutex_);
         identity = {.session_id = session_id_, .generation = generation_};
         state_ = MICROPIXEL_VOICE_STATE_IDLE;
+        follow_up_listening_ = false;
         should_emit = !cancel_state_emitted_;
         cancel_state_emitted_ = true;
     }
@@ -129,13 +192,55 @@ void VoiceSessionState::SetState(uint8_t state, int32_t status) {
             should_emit = !cancel_state_emitted_;
             cancel_state_emitted_ = true;
         }
+        if (state == MICROPIXEL_VOICE_STATE_ERROR) {
+            turn_error_ = true;
+        }
         state_ = state;
+        follow_up_listening_ = false;
     }
     last_status_.store(status, std::memory_order_release);
     if (should_emit) {
         micropixel_voice_event_payload_t payload{};
         payload.value = state;
         Emit(MICROPIXEL_VOICE_EVENT_STATE_CHANGED, status, payload);
+    }
+}
+
+void VoiceSessionState::SetFollowUpListening(bool host_owned) {
+    {
+        std::lock_guard lock(mutex_);
+        if (session_active_ || configuring_) {
+            return;
+        }
+        cancel_.store(false, std::memory_order_release);
+        cancel_state_emitted_ = false;
+        follow_up_listening_ = true;
+        host_owned_session_ = host_owned;
+        state_ = MICROPIXEL_VOICE_STATE_LISTENING;
+    }
+    last_status_.store(MICROPIXEL_STATUS_OK, std::memory_order_release);
+    micropixel_voice_event_payload_t payload{};
+    payload.value = MICROPIXEL_VOICE_STATE_LISTENING;
+    Emit(MICROPIXEL_VOICE_EVENT_STATE_CHANGED, MICROPIXEL_STATUS_OK, payload);
+}
+
+void VoiceSessionState::ClearFollowUpListeningIfInactive() {
+    bool should_emit = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (session_active_ || configuring_ || !follow_up_listening_) {
+            return;
+        }
+        follow_up_listening_ = false;
+        host_owned_session_ = false;
+        state_ = MICROPIXEL_VOICE_STATE_IDLE;
+        should_emit = true;
+    }
+    if (should_emit) {
+        last_status_.store(MICROPIXEL_STATUS_OK, std::memory_order_release);
+        micropixel_voice_event_payload_t payload{};
+        payload.value = MICROPIXEL_VOICE_STATE_IDLE;
+        Emit(MICROPIXEL_VOICE_EVENT_STATE_CHANGED, MICROPIXEL_STATUS_OK, payload);
     }
 }
 
@@ -253,6 +358,7 @@ void VoiceSessionState::ResetTextLocked() {
 int32_t VoiceSessionState::ReadText(uint8_t kind, uint32_t revision, uint32_t offset, std::span<uint8_t> destination,
                                     device::VoiceTextResult& result) const {
     std::lock_guard lock(mutex_);
+    if (host_owned_session_) return MICROPIXEL_STATUS_STALE_STATE;
     const char* source = nullptr;
     uint32_t length = 0U;
     uint32_t current_revision = 0U;
@@ -286,7 +392,7 @@ int32_t VoiceSessionState::GetState(micropixel_voice_state_response_t& state) co
     state = {};
     state.size = sizeof(state);
     state.state = state_;
-    state.session_id = session_id_;
+    state.session_id = follow_up_listening_ ? 0U : session_id_;
     state.input_level_per_mille = input_level_;
     state.transcript_revision = transcript_revision_;
     state.response_revision = response_revision_;
@@ -307,31 +413,56 @@ void VoiceSessionState::FillDiagnostics(micropixel_voice_diagnostics_t& diagnost
 
 void VoiceSessionState::BindUpdateSink(device::VoiceUpdateSink sink, void* context) {
     std::lock_guard lock(mutex_);
-    sink_ = sink;
-    sink_context_ = context;
+    for (SinkSlot& slot : sinks_) {
+        if (slot.context == context) {
+            slot.sink = sink;
+            return;
+        }
+    }
+    for (SinkSlot& slot : sinks_) {
+        if (slot.sink == nullptr && slot.context == nullptr) {
+            slot.sink = sink;
+            slot.context = context;
+            return;
+        }
+    }
+    sinks_.back() = {.sink = sink, .context = context};
 }
 
 void VoiceSessionState::UnbindUpdateSink(void* context) {
-    std::lock_guard lock(mutex_);
-    if (sink_context_ == context) {
-        sink_ = nullptr;
-        sink_context_ = nullptr;
+    std::unique_lock lock(mutex_);
+    for (SinkSlot& slot : sinks_) {
+        if (slot.context == context) {
+            slot = {};
+        }
     }
+    emit_cv_.wait(lock, [this]() { return emit_inflight_ == 0U; });
 }
 
 void VoiceSessionState::Emit(uint16_t event_id, int32_t status, const micropixel_voice_event_payload_t& payload) const {
-    device::VoiceUpdateSink sink = nullptr;
-    void* context = nullptr;
+    std::array<SinkSlot, 2U> snapshot{};
+    bool host_only = false;
     {
         std::lock_guard lock(mutex_);
-        sink = sink_;
-        context = sink_context_;
+        snapshot = sinks_;
+        host_only = host_owned_session_ && event_id != MICROPIXEL_VOICE_EVENT_LOCAL_COMMAND;
+        ++emit_inflight_;
     }
-    if (sink != nullptr) {
-        sink(context, {.event_id = event_id,
-                       .status = status,
-                       .payload = payload,
-                       .timestamp_us = static_cast<uint64_t>(esp_timer_get_time())});
+    const device::VoiceUpdate update{.event_id = event_id,
+                                     .status = status,
+                                     .payload = payload,
+                                     .timestamp_us = static_cast<uint64_t>(esp_timer_get_time())};
+    if (snapshot[0].sink != nullptr) {
+        snapshot[0].sink(snapshot[0].context, update);
+    }
+    if (!host_only && snapshot[1].sink != nullptr) {
+        snapshot[1].sink(snapshot[1].context, update);
+    }
+    {
+        std::lock_guard lock(mutex_);
+        if (--emit_inflight_ == 0U) {
+            emit_cv_.notify_all();
+        }
     }
 }
 

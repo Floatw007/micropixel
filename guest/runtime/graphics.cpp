@@ -29,9 +29,12 @@ int32_t OpenResourceService() {
     if (status != MICROPIXEL_STATUS_OK) {
         return status;
     }
-    return resource_service.info.interface_minor >= MICROPIXEL_RESOURCE_INTERFACE_MINOR
-               ? MICROPIXEL_STATUS_OK
-               : MICROPIXEL_STATUS_VERSION_MISMATCH;
+#if MICROPIXEL_RESOURCE_INTERFACE_MINOR > 0U
+    if (resource_service.info.interface_minor < MICROPIXEL_RESOURCE_INTERFACE_MINOR) {
+        return MICROPIXEL_STATUS_VERSION_MISMATCH;
+    }
+#endif
+    return MICROPIXEL_STATUS_OK;
 }
 
 }  // namespace

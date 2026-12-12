@@ -429,6 +429,40 @@ bool TimedOutCandidateReturnsToGuest() {
            Check(capture.system_actions.empty(), "timed-out edge candidate must not emit a System action");
 }
 
+bool QuarantineBlocksOverlayTouchDown() {
+    FakeInput input;
+    SystemGestureRouter router(input, 720U, 720U);
+    Capture capture;
+    struct OverlayCapture final {
+        uint32_t hits{};
+    } overlay;
+    router.BindTouchSink(CaptureGuest, &capture);
+    router.BindSystemActionSink(CaptureSystem, &capture);
+    router.BindOverlayTouchInterceptor(
+        [](void* ctx, const TouchSample& sample) -> bool {
+            auto* cap = static_cast<OverlayCapture*>(ctx);
+            if (sample.phase == TouchPhase::kDown && (sample.x < 0 || sample.y < 0 || sample.x >= 100 || sample.y >= 100)) {
+                return false;
+            }
+            ++cap->hits;
+            return true;
+        },
+        &overlay);
+
+    // Top swipe down -> opens Status Layer and arms 300 ms release quarantine.
+    (void)input.Emit(Sample(TouchPhase::kDown, 300U, 48U, 1000U));
+    (void)input.Emit(Sample(TouchPhase::kMove, 304U, 110U, 101000U));
+    (void)input.Emit(Sample(TouchPhase::kUp, 304U, 110U, 120000U));
+    // Touch inside quarantine window (120 ms + 50 ms < 120 ms + 300 ms) must not hit overlay.
+    (void)input.Emit(Sample(TouchPhase::kDown, 40U, 40U, 170000U, 2U));
+    (void)input.Emit(Sample(TouchPhase::kUp, 40U, 40U, 180000U, 2U));
+    // Touch after quarantine window expires (120 ms + 350 ms) must hit overlay cleanly.
+    (void)input.Emit(Sample(TouchPhase::kDown, 40U, 40U, 470000U, 3U));
+    (void)input.Emit(Sample(TouchPhase::kUp, 40U, 40U, 480000U, 3U));
+    return Check(capture.system_actions.size() == 1U, "top gesture must trigger status layer") &&
+           Check(overlay.hits == 2U, "overlay must receive Down+Up only after gesture quarantine expires");
+}
+
 }  // namespace
 
 int main() {
@@ -439,10 +473,11 @@ int main() {
                         BottomGestureThresholdsScaleFor320x240Display() && BottomGestureRejectsIncidentalMovement() &&
                         BottomSideRegionsPassThrough() && RecognizedGestureQuarantinesReplacementTrack() &&
                         RejectedEdgeGestureReplaysCompleteSequence() && ReleasedEdgeTapReplaysDownAndUp() &&
-                        RejectedEdgeDragRetainsLatestMove() && TimedOutCandidateReturnsToGuest();
+                        RejectedEdgeDragRetainsLatestMove() && TimedOutCandidateReturnsToGuest() &&
+                        QuarantineBlocksOverlayTouchDown();
     if (!passed) {
         return 1;
     }
-    std::puts("SystemGestureRouter host tests passed (17 cases).");
+    std::puts("SystemGestureRouter host tests passed (18 cases).");
     return 0;
 }

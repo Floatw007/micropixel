@@ -80,6 +80,9 @@ SquareSystemUiState::SquareSystemUiState(device::Input& physical_input,
                                          StatusLayerTransition& transition,
                                          const SquareSystemUiProfile& selected_profile)
     : profile(selected_profile),
+      bear_home_ui(*this),
+      bear_overlay_ui(*this),
+      bear_settings_ui(*this),
       status_layer_ui(profile.system_page, profile.status_layer_layout),
       action_sheets(transition),
       system_menu_ui(profile.system_page, action_sheets),
@@ -367,6 +370,16 @@ void SquareSystemUiState::PrepareGuestFrameLocked(lv_obj_t* guest_frame, bool cr
     if (hall_action_context != nullptr) {
         // Hall already owns the screen. A frame from a suspended Guest must
         // not tear down the Hall root or move the Guest tree in front of it.
+        return;
+    }
+    if (bear_home_ui.IsActiveLocked() || bear_settings_ui.IsActiveLocked()) {
+        // Bear Home or Bear Settings already owns the display. Keep the
+        // suspended Guest hidden so late/handed-back frames cannot tear down
+        // the Bear root or replace the screen.
+        if (guest_frame != nullptr) {
+            lv_obj_set_hidden(guest_frame, true);
+        }
+        needs_present = false;
         return;
     }
     const bool releasing_root = root != nullptr;
@@ -761,6 +774,7 @@ void SquareSystemUiState::WatchGuestActions(host_ui::SystemUiActionSink action_s
         guest_actions_watched_ = true;
         guest_gesture_hint_ui.ShowLocked(display);
         RefreshPerformanceOverlayLocked(false);
+        bear_overlay_ui.SyncPresentationLocked();
         esp_lv_adapter_unlock();
     }
 }
@@ -771,8 +785,15 @@ void SquareSystemUiState::StopWatchingGuestActions(void* action_context) {
         guest_actions_watched_ = false;
         guest_gesture_hint_ui.HideLocked();
         RefreshPerformanceOverlayLocked(false);
+        bear_overlay_ui.SyncPresentationLocked();
         esp_lv_adapter_unlock();
     }
+}
+
+bool SquareSystemUiState::DirectOverlayWantedLocked() const {
+    const bool guest_app_visible = guest_actions_watched_ && guest_graphics_.FrameLocked() != nullptr &&
+                                   root == nullptr && status_layer_ui.ActionContext() == nullptr;
+    return guest_app_visible && guest_graphics_.PresenterOverlayWanted();
 }
 
 std::expected<void, host_ui::SystemUiError> SquareSystemUiState::ShowStatusLayer(
@@ -793,6 +814,7 @@ std::expected<void, host_ui::SystemUiError> SquareSystemUiState::ShowStatusLayer
     }
     if (esp_lv_adapter_lock(-1) == ESP_OK) {
         SetHostPointerEnabledLocked(true);
+        bear_overlay_ui.SyncPresentationLocked();
         esp_lv_adapter_unlock();
     }
     BindPageInput(action_sink, action_context);
@@ -812,6 +834,10 @@ void SquareSystemUiState::LeaveStatusLayer(uint64_t trigger_timestamp_us) {
     UnbindPageInput(action_context);
     (void)DismissStatusLayer(display, status_layer_ui, transition_, trigger_timestamp_us,
                              profile.allow_software_status_animation);
+    if (display != nullptr && esp_lv_adapter_lock(-1) == ESP_OK) {
+        bear_overlay_ui.SyncPresentationLocked();
+        esp_lv_adapter_unlock();
+    }
 }
 
 void SquareSystemUiState::UpdatePerformanceOverlay(bool enabled, const CpuUsageSample& cpu) {

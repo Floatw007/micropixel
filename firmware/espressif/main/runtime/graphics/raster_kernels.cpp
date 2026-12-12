@@ -1492,7 +1492,8 @@ void ExecuteDrawList(const uint8_t* bytes, const micropixel_raster_header_t& hea
             pixels = static_cast<uint64_t>(rect.width) * rect.height;
         }
         if (profile != nullptr) {
-            const uint32_t kind = type < ExecuteProfile::kKinds ? type : MICROPIXEL_RASTER_RECORD_RECT;
+            const uint32_t kind = type < ExecuteProfile::kKinds ? static_cast<uint32_t>(type)
+                                                                : static_cast<uint32_t>(MICROPIXEL_RASTER_RECORD_RECT);
             ++profile->records[kind];
             profile->pixels[kind] += pixels;
             if (profile->now_us != nullptr) {

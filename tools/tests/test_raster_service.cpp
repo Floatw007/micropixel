@@ -109,9 +109,10 @@ class FakeGraphics final : public micropixel::device::Graphics {
                                               const micropixel::device::DirectSurfaceReleaseSink& release_sink,
                                               micropixel::device::DirectSurfaceInfo& info_out) override {
         sink = release_sink;
-        info_out = {.native_pixel_format = MICROPIXEL_PIXEL_FORMAT_RGB565,
-                    .native_flags = byte_swapped ? MICROPIXEL_SURFACE_NATIVE_RGB565_BYTE_SWAPPED : 0U,
-                    .max_full_frame_fps = 60U};
+        info_out = {
+            .native_pixel_format = MICROPIXEL_PIXEL_FORMAT_RGB565,
+            .native_flags = byte_swapped ? static_cast<uint32_t>(MICROPIXEL_SURFACE_NATIVE_RGB565_BYTE_SWAPPED) : 0U,
+            .max_full_frame_fps = 60U};
         return MICROPIXEL_STATUS_OK;
     }
     [[nodiscard]] int32_t PresentDirectSurface(const micropixel::device::DirectSurfacePresentation&) override {

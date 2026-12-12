@@ -21,7 +21,7 @@ constexpr char kProtocolPrefix[] = "MPX1 ";
 // copied into the fixed response queue. The command workspace stays in PSRAM,
 // but the task stack must stay in internal SRAM: terminal provisioning commits
 // credentials to NVS, and ESP-IDF disables the flash/PSRAM cache while writing.
-constexpr uint32_t kTaskStackSize = 10U * 1024U;
+constexpr uint32_t kTaskStackSize = 8U * 1024U;
 constexpr BaseType_t kTaskCore = task_policy::kSystemCore;
 
 }  // namespace

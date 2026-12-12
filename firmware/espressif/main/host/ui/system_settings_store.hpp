@@ -1,6 +1,7 @@
 #ifndef MICROPIXEL_HOST_UI_SYSTEM_SETTINGS_STORE_HPP
 #define MICROPIXEL_HOST_UI_SYSTEM_SETTINGS_STORE_HPP
 
+#include "host/ui/bear/bear_preferences.hpp"
 #include "host/ui/system_locale.hpp"
 #include "host/ui/system_ui.hpp"
 #include "nvs.h"
@@ -23,6 +24,8 @@ class SystemSettingsStore final {
     [[nodiscard]] bool SaveLocale(const SystemLocaleState& locale) const;
     [[nodiscard]] bool LoadRemoteControl(RemoteControlModel& model) const;
     [[nodiscard]] bool SaveRemoteControl(const RemoteControlModel& model) const;
+    [[nodiscard]] bool LoadBearPreferences(bear::BearPreferences& preferences, bool* found = nullptr) const;
+    [[nodiscard]] bool SaveBearPreferences(const bear::BearPreferences& preferences) const;
     [[nodiscard]] bool ready() const {  // NOLINT(readability-identifier-naming)
         return handle_ != 0U && control_handle_ != 0U;
     }

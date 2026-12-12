@@ -6,6 +6,10 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+#include "esp_heap_caps.h"
+#include "freertos/idf_additions.h"
+#endif
 #include "work/task_policy.hpp"
 
 namespace micropixel::host::voice {
@@ -93,14 +97,22 @@ void VoiceAudioPipeline::CloseCodecs() {
 }
 
 void VoiceAudioPipeline::AudioSenderTaskEntry(void* context) {
-    static_cast<VoiceAudioPipeline*>(context)->RunAudioSender();
+    auto* self = static_cast<VoiceAudioPipeline*>(context);
+    self->RunAudioSender();
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    // Suspend until StopSender() reclaims the PSRAM-backed stack via
+    // vTaskDeleteWithCaps(handle) so we never allocate a self-delete helper task.
+    vTaskSuspend(nullptr);
+#else
     vTaskDelete(nullptr);
+#endif
 }
 
 bool VoiceAudioPipeline::StartSender(AudioPacketSendCallback callback, void* context) {
     if (audio_queue_ == nullptr || callback == nullptr || audio_sender_running_.load(std::memory_order_acquire)) {
         return false;
     }
+    StopSender();
     (void)xQueueReset(audio_queue_);
     packet_send_callback_ = callback;
     packet_send_context_ = context;
@@ -109,8 +121,16 @@ bool VoiceAudioPipeline::StartSender(AudioPacketSendCallback callback, void* con
     audio_sender_frames_sent_.store(0U, std::memory_order_release);
     audio_queue_high_water_.store(0U, std::memory_order_release);
     audio_sender_running_.store(true, std::memory_order_release);
-    if (xTaskCreatePinnedToCore(AudioSenderTaskEntry, "voice_ws_send", kAudioSenderStackBytes, this,
-                                task_policy::kHostPriority, &sender_task_handle_, task_policy::kSystemCore) != pdPASS) {
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    const BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
+        AudioSenderTaskEntry, "voice_ws_send", kAudioSenderStackBytes, this, task_policy::kHostPriority,
+        &sender_task_handle_, task_policy::kSystemCore, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t created = xTaskCreatePinnedToCore(AudioSenderTaskEntry, "voice_ws_send", kAudioSenderStackBytes,
+                                                       this, task_policy::kHostPriority, &sender_task_handle_,
+                                                       task_policy::kSystemCore);
+#endif
+    if (created != pdPASS) {
         sender_task_handle_ = nullptr;
         audio_sender_running_.store(false, std::memory_order_release);
         return false;
@@ -193,15 +213,18 @@ bool VoiceAudioPipeline::FlushSender() {
 }
 
 void VoiceAudioPipeline::StopSender() {
-    if (audio_queue_ == nullptr || !audio_sender_running_.load(std::memory_order_acquire)) {
-        sender_task_handle_ = nullptr;
-        return;
+    if (audio_queue_ != nullptr && audio_sender_running_.load(std::memory_order_acquire)) {
+        audio_sender_stop_.store(true, std::memory_order_release);
+        (void)xQueueReset(audio_queue_);
+        stop_frame_workspace_.sample_count = 0U;
+        (void)xQueueSend(audio_queue_, &stop_frame_workspace_, portMAX_DELAY);
+        while (audio_sender_running_.load(std::memory_order_acquire)) vTaskDelay(pdMS_TO_TICKS(10U));
     }
-    audio_sender_stop_.store(true, std::memory_order_release);
-    (void)xQueueReset(audio_queue_);
-    stop_frame_workspace_.sample_count = 0U;
-    (void)xQueueSend(audio_queue_, &stop_frame_workspace_, portMAX_DELAY);
-    while (audio_sender_running_.load(std::memory_order_acquire)) vTaskDelay(pdMS_TO_TICKS(10U));
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (sender_task_handle_ != nullptr) {
+        vTaskDeleteWithCaps(sender_task_handle_);
+    }
+#endif
     sender_task_handle_ = nullptr;
 }
 

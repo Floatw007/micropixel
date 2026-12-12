@@ -5,6 +5,9 @@
 #include <cstdint>
 
 #include "device/contracts/graphics.hpp"
+#include "host/ui/lvgl/square_common/bear_home_ui.hpp"
+#include "host/ui/lvgl/square_common/bear_overlay_ui.hpp"
+#include "host/ui/lvgl/square_common/bear_settings_ui.hpp"
 #include "host/ui/lvgl/square_common/guest_gesture_hint_ui.hpp"
 #include "host/ui/lvgl/square_common/hall_card_ui.hpp"
 #include "host/ui/lvgl/square_common/hall_cover_cache.hpp"
@@ -155,6 +158,14 @@ class SquareSystemUiState final {
 
     void WatchGuestActions(host_ui::SystemUiActionSink action_sink, void* action_context);
     void StopWatchingGuestActions(void* action_context);
+    [[nodiscard]] bool DirectOverlayWantedLocked() const;
+    [[nodiscard]] bool SetDirectSurfaceOverlay(platform::lvgl::ScanoutOverlayLayer layer,
+                                                 const platform::lvgl::ScanoutOverlayImage& image) {
+        return guest_graphics_.SetDirectSurfaceOverlay(layer, image);
+    }
+    void ClearDirectSurfaceOverlay(platform::lvgl::ScanoutOverlayLayer layer) {
+        guest_graphics_.ClearDirectSurfaceOverlay(layer);
+    }
     [[nodiscard]] std::expected<void, host_ui::SystemUiError> ShowStatusLayer(const host_ui::StatusLayerModel& model,
                                                                               uint64_t trigger_timestamp_us,
                                                                               host_ui::SystemUiActionSink action_sink,
@@ -174,6 +185,9 @@ class SquareSystemUiState final {
     lv_obj_t* root{};
     lv_image_dsc_t launch_image_descriptor{};
     GuestGestureHintUi guest_gesture_hint_ui{};
+    BearHomeUi bear_home_ui;
+    BearOverlayUi bear_overlay_ui;
+    BearSettingsUi bear_settings_ui;
     StatusLayerUi status_layer_ui;
     HallSceneUi hall_scene_ui{};
     ActionSheetPresenter action_sheets;

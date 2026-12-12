@@ -77,6 +77,15 @@ class SystemShell final {
     void UpdatePerformanceOverlay(bool enabled, const CpuUsageSample& cpu);
     void ApplyBrightness(uint8_t percent);
     void ApplyVolume(uint8_t percent);
+    [[nodiscard]] std::expected<void, SystemUiError> ShowBearHome(const BearHomeModel& model);
+    void UpdateBearHome(const BearHomeModel& model);
+    void LeaveBearHome();
+    void SetBearCapsuleVisible(bool visible, bear::BearMood mood);
+    void UpdateBearCapsule(bear::BearMood mood, float speech_level);
+    void ShowTransientToast(const char* text, uint32_t duration_ms = 2000U);
+    [[nodiscard]] std::expected<void, SystemUiError> ShowBearSettings(const BearSettingsModel& model);
+    void UpdateBearSettings(const BearSettingsModel& model);
+    void LeaveBearSettings();
     [[nodiscard]] std::expected<void, SystemUiError> ShowShutdown();
     [[nodiscard]] bool NotifyPowerButtonPressed(uint64_t timestamp_us);
     [[nodiscard]] bool PowerButtonPressed() const;
@@ -89,6 +98,7 @@ class SystemShell final {
     void NotifyBatteryStateChanged();
     void NotifyTimeStateChanged();
     void NotifyRemoteCommandReady();
+    void NotifyVoiceStateChanged();
     [[nodiscard]] bool NotifyOpenSystemMenu();
     void NotifyUserActivity();
     [[nodiscard]] uint32_t UserIdleMs() const;
@@ -108,6 +118,7 @@ class SystemShell final {
     void QueuePendingBatteryStateChange();
     void QueuePendingTimeStateChange();
     void QueuePendingRemoteCommand();
+    void QueuePendingVoiceStateChange();
     void QueuePendingUserActivity();
     void QueuePendingOpenSystemMenu();
     void RefreshExternalPowerState();
@@ -138,6 +149,8 @@ class SystemShell final {
     std::atomic_bool time_state_change_queued_{};
     std::atomic_bool remote_command_pending_{};
     std::atomic_bool remote_command_queued_{};
+    std::atomic_bool voice_state_change_pending_{};
+    std::atomic_bool voice_state_change_queued_{};
     std::atomic_bool action_sheet_pending_{};
     std::atomic_bool user_activity_pending_{};
     std::atomic_bool user_activity_queued_{};

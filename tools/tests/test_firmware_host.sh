@@ -693,6 +693,13 @@ build_and_run bear_behavior \
     "$workspace_root/guest/apps/bear/bear_settings_ui.cpp" \
     "$workspace_root/guest/apps/bear/bear_voice_bridge.cpp"
 
+# Host-native Bear prototype rig, capsule layout, and monochrome RGB565 renderer.
+build_and_run bear_host_rig \
+    "$workspace_root/tools/tests/test_bear_host_rig.cpp" \
+    "$workspace_root/firmware/espressif/main/host/ui/bear/bear_rig.cpp" \
+    "$workspace_root/firmware/espressif/main/host/ui/bear/bear_capsule_layout.cpp" \
+    "$workspace_root/firmware/espressif/main/host/ui/bear/bear_renderer.cpp"
+
 # Voice host subcomponents: profile/preferences store, session state, and audio pipeline.
 build_and_run voice_components \
     -pthread \

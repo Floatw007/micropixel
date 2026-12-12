@@ -5,10 +5,15 @@
 
 #include "esp_afe_config.h"
 #include "esp_afe_sr_models.h"
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+#include "esp_heap_caps.h"
+#include "freertos/idf_additions.h"
+#endif
 #include "esp_log.h"
 #include "esp_mn_models.h"
 #include "esp_mn_speech_commands.h"
 #include "esp_timer.h"
+#include "host/voice/host_voice_commands.hpp"
 #include "work/task_policy.hpp"
 
 namespace micropixel::host::voice {
@@ -20,6 +25,20 @@ constexpr uint32_t kSpeechFeedWarmupChunks = 8U;
 constexpr float kLocalCommandThreshold = 0.90F;
 constexpr int kLocalCommandWindowMs = 6000;
 constexpr uint32_t kShutdownWaitTimeoutMs = 1000U;
+// ESP-SR 1-mic AFE processes 512-sample (32 ms at 16 kHz) VAD frames.
+// afe_create_from_config quantizes vad_min_speech_ms and vad_min_noise_ms
+// to 32 ms multiples but leaves vad_delay_ms unquantized, while
+// afe_fetch_with_delay accumulates vad_cache_size in 1024-byte (32 ms) steps
+// without clamping to the allocated vad_cache size. Keep all VAD durations
+// exact multiples of 32 ms to prevent a 512-byte PSRAM overrun past
+// result->vad_cache on VAD speech transitions.
+constexpr int kVadFrameMs = 32;
+constexpr int kVadMinSpeechMs = 128;
+constexpr int kVadMinNoiseMs = 576;
+constexpr int kVadDelayMs = 416;
+static_assert(kVadMinSpeechMs % kVadFrameMs == 0);
+static_assert(kVadMinNoiseMs % kVadFrameMs == 0);
+static_assert(kVadDelayMs % kVadFrameMs == 0);
 
 }  // namespace
 
@@ -54,9 +73,9 @@ bool VoiceSpeechFrontend::Initialize(const std::atomic<bool>& local_commands_ena
     // pipeline on the Host core so wake-word inference cannot starve animation.
     config->afe_perferred_core = 0;
     config->afe_perferred_priority = task_policy::kHostPriority;
-    config->vad_min_speech_ms = 128;
-    config->vad_min_noise_ms = 600;
-    config->vad_delay_ms = 400;
+    config->vad_min_speech_ms = kVadMinSpeechMs;
+    config->vad_min_noise_ms = kVadMinNoiseMs;
+    config->vad_delay_ms = kVadDelayMs;
     afe_handle_ = esp_afe_handle_from_config(config);
     afe_data_ = afe_handle_ == nullptr ? nullptr : afe_handle_->create_from_config(config);
     afe_config_free(config);
@@ -76,20 +95,58 @@ bool VoiceSpeechFrontend::Initialize(const std::atomic<bool>& local_commands_ena
         (void)afe_handle_->set_vad_energy_threshold(afe_data_, -60.0F);
     }
     ESP_LOGI(kTag, "session reuses AFE VADNet: frames=%" PRIu32 " silence=700ms", speech_feed_frames_);
+#if CONFIG_PM_ENABLE
+    // Continuous ESP-SR (vadnet1_medium + wn10_hiesp + mn7_cn) runs real-time inference even while the MIPI-DPI
+    // display is detached. On dual-core ESP32-P4 with 200 MHz HEX PSRAM (CONFIG_SPIRAM_SPEED=200), releasing dsi_dpi
+    // during display idle otherwise triggers esp_pm do_switch(PM_MODE_APB_MAX) (90 MHz < 200 MHz) ->
+    // mspi_timing_change_speed_mode_cache_safe -> esp_ipc_isr_stall_other_cpu(), which deadlocks against Core 1's
+    // esp_pm_impl_isr_hook -> leave_idle -> do_switch (Interrupt wdt timeout on CPU0).
+    if (cpu_freq_lock_ == nullptr) {
+        if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "micropixel_voice_sr", &cpu_freq_lock_) == ESP_OK &&
+            cpu_freq_lock_ != nullptr) {
+            if (esp_pm_lock_acquire(cpu_freq_lock_) == ESP_OK) {
+                ESP_LOGI(kTag, "ESP-SR CPU_FREQ_MAX lock acquired");
+            } else {
+                ESP_LOGW(kTag, "ESP-SR CPU_FREQ_MAX lock acquire failed");
+                (void)esp_pm_lock_delete(cpu_freq_lock_);
+                cpu_freq_lock_ = nullptr;
+            }
+        } else {
+            ESP_LOGW(kTag, "ESP-SR CPU_FREQ_MAX lock creation failed");
+            cpu_freq_lock_ = nullptr;
+        }
+    }
+#endif
     speech_feed_generation_.store(0U, std::memory_order_release);
     speech_feed_healthy_.store(false, std::memory_order_release);
     speech_running_.store(true, std::memory_order_release);
     feed_task_exited_.store(false, std::memory_order_release);
-    if (xTaskCreatePinnedToCore(SpeechFeedTaskEntry, "voice_sr_feed", 6144, this, task_policy::kAudioPriority,
-                                &feed_task_handle_, task_policy::kSystemCore) != pdPASS) {
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    const BaseType_t feed_created = xTaskCreatePinnedToCoreWithCaps(
+        SpeechFeedTaskEntry, "voice_sr_feed", 6144, this, task_policy::kAudioPriority, &feed_task_handle_,
+        task_policy::kSystemCore, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t feed_created =
+        xTaskCreatePinnedToCore(SpeechFeedTaskEntry, "voice_sr_feed", 6144, this, task_policy::kAudioPriority,
+                                &feed_task_handle_, task_policy::kSystemCore);
+#endif
+    if (feed_created != pdPASS) {
         feed_task_handle_ = nullptr;
         feed_task_exited_.store(true, std::memory_order_release);
         Shutdown();
         return false;
     }
     detect_task_exited_.store(false, std::memory_order_release);
-    if (xTaskCreatePinnedToCore(SpeechDetectTaskEntry, "voice_sr_detect", 6144, this, task_policy::kDisplayPriority,
-                                &detect_task_handle_, task_policy::kSystemCore) != pdPASS) {
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    const BaseType_t detect_created = xTaskCreatePinnedToCoreWithCaps(
+        SpeechDetectTaskEntry, "voice_sr_detect", 6144, this, task_policy::kDisplayPriority, &detect_task_handle_,
+        task_policy::kSystemCore, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t detect_created =
+        xTaskCreatePinnedToCore(SpeechDetectTaskEntry, "voice_sr_detect", 6144, this, task_policy::kDisplayPriority,
+                                &detect_task_handle_, task_policy::kSystemCore);
+#endif
+    if (detect_created != pdPASS) {
         detect_task_handle_ = nullptr;
         detect_task_exited_.store(true, std::memory_order_release);
         Shutdown();
@@ -122,6 +179,10 @@ bool VoiceSpeechFrontend::InitializeLocalCommands() {
         esp_mn_commands_add(MICROPIXEL_VOICE_LOCAL_COMMAND_WAKE, "xing xing") != ESP_OK ||
         esp_mn_commands_add(MICROPIXEL_VOICE_LOCAL_COMMAND_VOLUME_UP, "da sheng yi dian") != ESP_OK ||
         esp_mn_commands_add(MICROPIXEL_VOICE_LOCAL_COMMAND_VOLUME_DOWN, "xiao sheng yi dian") != ESP_OK ||
+        esp_mn_commands_add(kHostLocalCommandBrightnessUp, "liang yi dian") != ESP_OK ||
+        esp_mn_commands_add(kHostLocalCommandBrightnessDown, "an yi dian") != ESP_OK ||
+        esp_mn_commands_add(kHostLocalCommandGoHome, "hui zhu ye") != ESP_OK ||
+        esp_mn_commands_add(kHostLocalCommandExitApp, "tui chu ying yong") != ESP_OK ||
         esp_mn_commands_update() != nullptr) {
         (void)esp_mn_commands_free();
         multinet_handle_->destroy(multinet_data_);
@@ -130,7 +191,7 @@ bool VoiceSpeechFrontend::InitializeLocalCommands() {
         return false;
     }
     multinet_chunk_frames_ = static_cast<uint32_t>(chunk_frames);
-    ESP_LOGI(kTag, "MultiNet ready: model=%s chunk=%" PRIu32 " threshold=%.2f commands=4", model_name,
+    ESP_LOGI(kTag, "MultiNet ready: model=%s chunk=%" PRIu32 " threshold=%.2f commands=8", model_name,
              multinet_chunk_frames_, static_cast<double>(kLocalCommandThreshold));
     return true;
 }
@@ -148,6 +209,14 @@ void VoiceSpeechFrontend::Shutdown() {
         ESP_LOGE(kTag, "ESP-SR tasks did not exit before shutdown; keeping handles to avoid UAF");
         return;
     }
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (feed_task_handle_ != nullptr) {
+        vTaskDeleteWithCaps(feed_task_handle_);
+    }
+    if (detect_task_handle_ != nullptr) {
+        vTaskDeleteWithCaps(detect_task_handle_);
+    }
+#endif
     feed_task_handle_ = nullptr;
     detect_task_handle_ = nullptr;
     if (multinet_data_ != nullptr) {
@@ -162,6 +231,31 @@ void VoiceSpeechFrontend::Shutdown() {
     afe_handle_ = nullptr;
     if (speech_models_ != nullptr) esp_srmodel_deinit(speech_models_);
     speech_models_ = nullptr;
+#if CONFIG_PM_ENABLE
+    if (cpu_freq_lock_ != nullptr) {
+        (void)esp_pm_lock_release(cpu_freq_lock_);
+        (void)esp_pm_lock_delete(cpu_freq_lock_);
+        cpu_freq_lock_ = nullptr;
+    }
+#endif
+}
+
+void VoiceSpeechFrontend::SetFollowUpCallbacks(FollowUpSpeechCallback on_follow_up_speech,
+                                               FollowUpExpiredCallback on_follow_up_expired) {
+    on_follow_up_speech_ = on_follow_up_speech;
+    on_follow_up_expired_ = on_follow_up_expired;
+}
+
+void VoiceSpeechFrontend::ArmFollowUpWindow(uint32_t duration_ms, uint32_t guard_ms) {
+    ResetLocalCommands();
+    const int64_t now_us = esp_timer_get_time();
+    follow_up_guard_until_us_.store(now_us + static_cast<int64_t>(guard_ms) * 1000LL, std::memory_order_release);
+    follow_up_deadline_us_.store(now_us + static_cast<int64_t>(duration_ms) * 1000LL, std::memory_order_release);
+}
+
+bool VoiceSpeechFrontend::DisarmFollowUpWindow() {
+    follow_up_guard_until_us_.store(0, std::memory_order_release);
+    return follow_up_deadline_us_.exchange(0, std::memory_order_acq_rel) != 0;
 }
 
 void VoiceSpeechFrontend::ResetLocalCommands() {
@@ -191,8 +285,7 @@ uint8_t VoiceSpeechFrontend::FeedLocalCommands(const int16_t* samples, uint32_t 
         if (state != ESP_MN_STATE_DETECTED) continue;
         esp_mn_results_t* results = multinet_handle_->get_results(multinet_data_);
         if (results == nullptr || results->num <= 0 || results->prob[0] < kLocalCommandThreshold ||
-            results->command_id[0] < MICROPIXEL_VOICE_LOCAL_COMMAND_SLEEP ||
-            results->command_id[0] > MICROPIXEL_VOICE_LOCAL_COMMAND_VOLUME_DOWN) {
+            !IsValidHostLocalCommand(results->command_id[0])) {
             continue;
         }
         ESP_LOGI(kTag, "local command detected: id=%d phrase=%d probability=%.3f", results->command_id[0],
@@ -206,14 +299,24 @@ void VoiceSpeechFrontend::SpeechFeedTaskEntry(void* context) {
     auto* self = static_cast<VoiceSpeechFrontend*>(context);
     self->RunSpeechFeed();
     self->feed_task_exited_.store(true, std::memory_order_release);
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    // Suspend until Shutdown() reclaims the PSRAM-backed stack via vTaskDeleteWithCaps(handle).
+    vTaskSuspend(nullptr);
+#else
     vTaskDelete(nullptr);
+#endif
 }
 
 void VoiceSpeechFrontend::SpeechDetectTaskEntry(void* context) {
     auto* self = static_cast<VoiceSpeechFrontend*>(context);
     self->RunSpeechDetect();
     self->detect_task_exited_.store(true, std::memory_order_release);
+#ifdef CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    // Suspend until Shutdown() reclaims the PSRAM-backed stack via vTaskDeleteWithCaps(handle).
+    vTaskSuspend(nullptr);
+#else
     vTaskDelete(nullptr);
+#endif
 }
 
 void VoiceSpeechFrontend::FeedPrerollAndHandshake(const int16_t* samples, uint32_t frames) {
@@ -350,10 +453,12 @@ void VoiceSpeechFrontend::RunSpeechFeed() {
 void VoiceSpeechFrontend::RunSpeechDetect() {
     uint32_t required_feed_generation = kSpeechFeedWarmupChunks;
     bool takeover_observed = false;
+    uint32_t follow_up_speech_chunks = 0U;
     while (speech_running_.load(std::memory_order_acquire)) {
         // Keep draining AFE while the gateway connects so its internal ring
         // cannot fill. Only the explicit microphone takeover pauses fetch.
         if (capture_takeover_requested_.load(std::memory_order_acquire)) {
+            follow_up_speech_chunks = 0U;
             if (!takeover_observed) {
                 required_feed_generation =
                     speech_feed_generation_.load(std::memory_order_acquire) + kSpeechFeedWarmupChunks;
@@ -377,6 +482,7 @@ void VoiceSpeechFrontend::RunSpeechDetect() {
             continue;
         }
         if (is_session_active_ != nullptr && is_session_active_(callback_context_)) {
+            follow_up_speech_chunks = 0U;
             if (local_commands_enabled_ != nullptr && local_commands_enabled_->load(std::memory_order_acquire) &&
                 result->data != nullptr && result->data_size > 0 &&
                 (result->data_size % static_cast<int>(sizeof(int16_t))) == 0) {
@@ -386,6 +492,51 @@ void VoiceSpeechFrontend::RunSpeechDetect() {
             }
             continue;
         }
+        const int64_t deadline = follow_up_deadline_us_.load(std::memory_order_acquire);
+        if (deadline != 0) {
+            const int64_t now_us = esp_timer_get_time();
+            if (now_us >= deadline) {
+                follow_up_speech_chunks = 0U;
+                if (DisarmFollowUpWindow() && on_follow_up_expired_ != nullptr) {
+                    on_follow_up_expired_(callback_context_);
+                }
+                continue;
+            }
+            if (result->wakeup_state == WAKENET_DETECTED) {
+                follow_up_speech_chunks = 0U;
+                (void)DisarmFollowUpWindow();
+                ESP_LOGI(kTag, "wake word detected: model=%d word=%d", result->wakenet_model_index,
+                         result->wake_word_index);
+                if (on_wake_ != nullptr) on_wake_(callback_context_);
+                continue;
+            }
+            if (now_us >= follow_up_guard_until_us_.load(std::memory_order_acquire)) {
+                if (local_commands_enabled_ != nullptr && local_commands_enabled_->load(std::memory_order_acquire) &&
+                    result->data != nullptr && result->data_size > 0 &&
+                    (result->data_size % static_cast<int>(sizeof(int16_t))) == 0) {
+                    const uint8_t command =
+                        FeedLocalCommands(result->data, static_cast<uint32_t>(result->data_size) / sizeof(int16_t));
+                    if (command != 0U) {
+                        follow_up_speech_chunks = 0U;
+                        (void)DisarmFollowUpWindow();
+                        if (on_local_command_ != nullptr) on_local_command_(callback_context_, command);
+                        continue;
+                    }
+                }
+                if (result->vad_state == VAD_SPEECH) {
+                    if (++follow_up_speech_chunks >= 3U) {
+                        follow_up_speech_chunks = 0U;
+                        (void)DisarmFollowUpWindow();
+                        ESP_LOGI(kTag, "follow-up VAD speech detected; starting next turn");
+                        if (on_follow_up_speech_ != nullptr) on_follow_up_speech_(callback_context_);
+                    }
+                } else {
+                    follow_up_speech_chunks = 0U;
+                }
+            }
+            continue;
+        }
+        follow_up_speech_chunks = 0U;
         if (result->wakeup_state == WAKENET_DETECTED) {
             ESP_LOGI(kTag, "wake word detected: model=%d word=%d", result->wakenet_model_index,
                      result->wake_word_index);

@@ -90,12 +90,16 @@ dependencies:
     version: "2.5.5"
     rules:
       - if: "target == esp32p4"
+  espressif/esp-dl:
+    version: "3.3.12"
+    rules:
+      - if: "target == esp32p4"
   espressif/esp_wifi_remote:
     version: ">=0.10,<2.0"
     rules:
       - if: "target == esp32p4"
   espressif/esp_hosted:
-    version: "~2"
+    version: "2.12.13"
     rules:
       - if: "target == esp32p4"
   78/uart-uhci:

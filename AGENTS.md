@@ -29,3 +29,8 @@ Applies to the entire repository. Source code, ABI headers, and executable tests
 - Run all checks affected by your change (`git diff --check` plus relevant commands above) and verify they pass before reporting done. A missing local toolchain is not a build failure, but must be reported explicitly.
 - Every finding or conclusion in reports must include repository-relative file paths and exact line numbers.
 - Never fabricate data: any unmeasured metric or unrun check must be explicitly labeled `"not measured"`.
+
+## Codex Delegation (Execution Offload)
+- Self-contained implementation, refactoring, unit tests, and independent diff reviews may be delegated to local Codex CLI (`codex-cli 0.169.0`) via `.agents/skills/codex-delegate/SKILL.md` (`scripts/run_codex.sh`) or `@codex-worker`.
+- Never delegate edits to protected core directories without explicit user approval, nor `/dev/ttyACM0` flashing/serial tasks.
+- **Dual-Review & Visual Aesthetic Gate**: After Codex completes implementation and runs `run_codex.sh review`, always perform a second-pass audit in Gemini (main coordinator / `@verifier`) covering architecture boundaries, SRAM/PSRAM budgets, and product spec compliance. For UI/capsule/screen changes, capture live hardware screenshots and run a dedicated Gemini visual aesthetic review & polish pass before declaring completion.

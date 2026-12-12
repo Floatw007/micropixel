@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -28,14 +29,18 @@ class VoiceSessionState final {
 
     [[nodiscard]] bool TryReserveConfigure();
     void ReleaseConfigure();
+    [[nodiscard]] bool TryReserveIdleCleanup();
 
     [[nodiscard]] bool TryReserveSession();
     void CancelReservedOffline();
-    [[nodiscard]] VoiceSessionIdentity ActivateReservedSession();
+    [[nodiscard]] VoiceSessionIdentity ActivateReservedSession(bool host_owned = false);
     void AbortSessionStart();
     void EndSessionReservation();
+    [[nodiscard]] bool FinishToFollowUpOrEndReservation(bool arm_follow_up, bool host_owned = false);
 
     [[nodiscard]] bool IsSessionActive() const { return session_active_atomic_.load(std::memory_order_acquire); }
+    [[nodiscard]] bool IsHostOwnedSession() const;
+    [[nodiscard]] bool HasTurnError() const;
     [[nodiscard]] bool IsCancelled() const { return cancel_.load(std::memory_order_acquire); }
     [[nodiscard]] const std::atomic<bool>& CancelFlag() const { return cancel_; }
 
@@ -44,6 +49,8 @@ class VoiceSessionState final {
     [[nodiscard]] VoiceSessionIdentity MarkCancelledAndEmitIdle();
 
     void SetState(uint8_t state, int32_t status = MICROPIXEL_STATUS_OK);
+    void SetFollowUpListening(bool host_owned = false);
+    void ClearFollowUpListeningIfInactive();
     void FinishSession(int32_t status);
 
     void SetInputLevel(uint16_t level, bool emit_event);
@@ -68,6 +75,7 @@ class VoiceSessionState final {
     void RecordLatencyIfFirst(std::atomic<uint32_t>& metric) const;
 
     mutable std::mutex mutex_;
+    mutable std::condition_variable emit_cv_;
     std::array<char, kTranscriptCapacity + 1U> transcript_{};
     std::array<char, kResponseCapacity + 1U> response_{};
     uint32_t transcript_length_{};
@@ -80,11 +88,19 @@ class VoiceSessionState final {
     uint16_t input_level_{};
     uint32_t session_id_{};
     uint32_t generation_{};
+    struct SinkSlot final {
+        device::VoiceUpdateSink sink{};
+        void* context{};
+    };
+
     bool session_active_{};
     bool configuring_{};
     bool cancel_state_emitted_{};
-    device::VoiceUpdateSink sink_{};
-    void* sink_context_{};
+    bool follow_up_listening_{};
+    bool host_owned_session_{};
+    bool turn_error_{};
+    mutable uint32_t emit_inflight_{};
+    std::array<SinkSlot, 2U> sinks_{};
 
     std::atomic<bool> session_active_atomic_{};
     std::atomic<bool> cancel_{};

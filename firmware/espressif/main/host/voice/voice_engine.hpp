@@ -70,6 +70,8 @@ class VoiceEngine final : public device::Voice {
     static void TaskEntry(void* context);
     static void OnSpeechWakeWord(void* context);
     static void OnSpeechLocalCommand(void* context, uint8_t command_id);
+    static void OnSpeechFollowUpSpeech(void* context);
+    static void OnSpeechFollowUpExpired(void* context);
     static bool IsSpeechSessionActive(void* context);
     static bool SendAudioPacket(void* context, const uint8_t* packet, size_t length, uint32_t sequence,
                                 uint64_t timestamp_us);
@@ -86,11 +88,14 @@ class VoiceEngine final : public device::Voice {
     void OnGatewaySessionEnded() override;
     void OnGatewayError() override;
 
-    void RunSession();
+    [[nodiscard]] int32_t StartSessionInternal(bool host_owned);
+    [[nodiscard]] int32_t CancelSessionInternal(bool from_host);
+    [[nodiscard]] bool RunSession();
     [[nodiscard]] bool WaitForTransportReady(uint32_t timeout_ms, bool wait_ready, bool wait_session_started);
     void CompleteLocalCommand(uint8_t command_id);
     [[nodiscard]] bool FinishPendingLocalCommand();
     [[nodiscard]] bool RouteOnline() const;
+    void ReleaseTurnResources();
     void DestroyTransport();
 
     device::Audio& audio_;
@@ -104,6 +109,9 @@ class VoiceEngine final : public device::Voice {
 
     TaskHandle_t session_task_handle_{};
     std::atomic<uint8_t> local_command_pending_{};
+    std::atomic<bool> context_clear_pending_{};
+    uint32_t transport_profile_revision_{};
+    bool transport_host_owned_{};
     bool capture_owned_{};
     bool output_paused_for_capture_{};
     bool network_realtime_{};
